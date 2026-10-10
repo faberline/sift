@@ -5,6 +5,7 @@ Runtime source and driver source are distinct. This module never operates a
 container or cluster. An app pass still requires independent AW lifecycle proof.
 """
 import argparse
+import contextlib
 import gzip
 import hashlib
 import io
@@ -214,6 +215,10 @@ def artifacts(value):
     index_path = root / 'artifact-index.json'
     require(sha(regular(index_path)) == value['artifact_index_sha256'], 'artifact index changed')
     index = read(index_path)
+    closed(index, {'schema', 'descriptor_sha256', 'source_commit', 'main_image_digest',
+                   'driver_source_commit', 'driver_manifest_sha256', 'files'},
+           'faberline.aw.sift-pilot.artifact-index.v2')
+    require(isinstance(index['files'], list) and len(index['files']) == 1, 'one exported archive is required')
     require(index['schema'] == 'faberline.aw.sift-pilot.artifact-index.v2' and
             index['descriptor_sha256'] == value['descriptor_sha256'] and index['source_commit'] == SOURCE and
             index['main_image_digest'] == value['main_image_digest'] and
@@ -221,6 +226,10 @@ def artifacts(value):
             index['driver_manifest_sha256'] == value['driver_manifest_sha256'], 'artifact binding differs')
     listed = {}
     for item in index['files']:
+        require(isinstance(item, dict) and set(item) == {'relative_path', 'bytes', 'sha256'}, 'export fields differ')
+        require(item['relative_path'] == 'evidence.tar.gz' and type(item['bytes']) is int and
+                0 < item['bytes'] <= 64 * 1024 * 1024, 'export name or byte limit differs')
+        hash_value(item['sha256'])
         name = Path(item['relative_path'])
         require(not name.is_absolute() and '..' not in name.parts and str(name) not in listed,
                 'artifact path differs')
@@ -235,11 +244,12 @@ def artifacts(value):
     return root, listed
 
 def complete(root, files, plan, seconds=1800, rate=100):
-    with tempfile.TemporaryDirectory(prefix='sift-private-oracle-') as temp:
+    with tempfile.TemporaryDirectory(prefix='sift-private-oracle-') as temp, contextlib.ExitStack() as handles:
         from run_pilot import input_block
         from load_data import compare, digest, encoded
         from pilot_readback import identity
         db = sqlite3.connect(Path(temp) / 'oracle.sqlite')
+        handles.callback(db.close)
         db.executescript('PRAGMA cache_size=-8192; CREATE TABLE records(signal TEXT, identity TEXT, value BLOB, '
                          'seen INTEGER DEFAULT 0, event_id TEXT, PRIMARY KEY(signal,identity), UNIQUE(signal,event_id));')
         base = None
@@ -257,15 +267,18 @@ def complete(root, files, plan, seconds=1800, rate=100):
         ledger = files['verified.jsonl'].read_bytes().splitlines()
         require(len(ledger) == seconds, 'ack ledger count differs')
         for second, raw in enumerate(ledger):
-            row = json.loads(raw)
+            row = decode(raw)
             block = read(files['inputs/' + f'{second:06d}.json'])
             require(row['second'] == second and row['offered'] == row['acknowledged'] == rate and
                     row['input_sha256'] == digest(block), 'ack ledger differs')
-        sequence = 0
+        sequence, decoded_bytes = 0, 0
         with gzip.open(files['read-responses.jsonl.gz'], 'rb') as source, db:
-            for raw in source:
+            while raw := source.readline(17 * 1024 * 1024):
+                decoded_bytes += len(raw)
+                require(decoded_bytes <= 512 * 1024 * 1024 and sequence < seconds * rate + 10,
+                        'raw readback exceeds its total bound')
                 require(len(raw) < 17 * 1024 * 1024, 'read response exceeds limit')
-                envelope = json.loads(raw)
+                envelope = decode(raw)
                 require(envelope['sequence'] == sequence, 'read response sequence differs')
                 sequence += 1
                 response = envelope['response']
@@ -303,11 +316,23 @@ def complete(root, files, plan, seconds=1800, rate=100):
         counts = dict(db.execute('SELECT signal,COUNT(*) FROM records GROUP BY signal'))
         require(counts == {'logs': seconds * rate * 8 // 10, 'metrics': seconds * rate // 10,
                            'traces': seconds * rate // 10}, 'signal totals differ')
+        if 'readback.sqlite' in files:
+            compare_database_identities(db, files['readback.sqlite'])
         return sum(counts.values())
+
+def compare_database_identities(oracle, path):
+    producer = sqlite3.connect(regular(path).resolve().as_uri() + '?mode=ro', uri=True)
+    try:
+        for signal, identity, event_id in oracle.execute('SELECT signal,identity,event_id FROM records'):
+            row = producer.execute('SELECT seen,event_id FROM expected WHERE signal=? AND identity=?',
+                                   (signal, identity)).fetchone()
+            require(row == (1, event_id), 'SQLite physical identity differs from raw API readback')
+    finally:
+        producer.close()
 
 def scenarios(root, files, plan):
     result = read(files['scenario-result.json'])
-    require(result['environment'] == 'kind' and result['production_accepted'] is False and
+    require(result['schema'] == 'sift.kind-pilot-result/v2' and result['environment'] == 'kind' and result['production_accepted'] is False and
             result['descriptor_sha256'] == plan['descriptor_sha256'] and result['source_commit'] == SOURCE and
             result['gnu_binary_sha256'] == BINARY_SHA and result['verified_items'] == 180000,
             'scenario result binding differs')
@@ -366,7 +391,7 @@ def scenarios(root, files, plan):
             deliveries[1]['payload']['transition'] == 'firing' and deliveries[2]['payload']['transition'] == 'resolved',
             'notification identity or transition differs')
     require(deliveries[2]['payload']['notification_id'] != deliveries[1]['payload']['notification_id'], 'recovery reused firing ID')
-    conditions = [json.loads(line) for line in files['condition-times.jsonl'].read_bytes().splitlines()]
+    conditions = [decode(line) for line in files['condition-times.jsonl'].read_bytes().splitlines()]
     firing = next(row for row in conditions if row['value'] == 1)
     recovery = next(row for row in conditions if row['value'] == 0)
     require(0 <= deliveries[1]['received_at'] - firing['started_at'] <= 60 and
@@ -382,7 +407,8 @@ def verify(value):
     hash_value(value['descriptor_sha256'])
     hash_value(value['driver_manifest_sha256'])
     require(isinstance(value['driver_source_commit'], str) and re.fullmatch('[0-9a-f]{40}', value['driver_source_commit']), 'driver source differs')
-    require(value['phase'] == 'verify' and value['expected_items'] == 180000 and value['source_commit'] == SOURCE,
+    require(value['phase'] == 'verify' and value['expected_items'] == 180000 and value['source_commit'] == SOURCE and
+            value['main_image_digest'] == 'sha256:' + IMAGE_INDEX,
             'verify limits differ')
     root, files = artifacts(value)
     require('evidence.tar.gz' in files, 'packed evidence is missing')

@@ -4,6 +4,7 @@ import copy
 import gzip
 import io
 import json
+import sqlite3
 import tempfile
 import tarfile
 import unittest
@@ -77,6 +78,41 @@ class Contract(unittest.TestCase):
                 with self.subTest(field=field):
                     request = run_request(); request[field] = value
                     with self.assertRaises(ValueError): app.validate_run(request)
+
+    def test_readiness_checks_status_handles_outages_and_closes_the_connection(self):
+        for status in (200, 503):
+            with self.subTest(status=status), patch.object(app.http.client, 'HTTPConnection') as factory:
+                connection = factory.return_value
+                connection.getresponse.return_value.status = status
+                self.assertEqual(app.ready(), status == 200)
+                connection.request.assert_called_once_with('GET', '/readyz')
+                connection.getresponse.return_value.read.assert_called_once_with(65536)
+                connection.close.assert_called_once()
+        with patch.object(app.http.client, 'HTTPConnection') as factory:
+            factory.return_value.request.side_effect = OSError('unavailable')
+            self.assertFalse(app.ready())
+            factory.return_value.close.assert_called_once()
+
+    def test_export_index_refuses_unknown_fields_extra_files_and_changed_hashes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp); root.chmod(0o700)
+            archive = root / 'evidence.tar.gz'; archive.write_bytes(b'example-only')
+            entry = {'relative_path': archive.name, 'bytes': archive.stat().st_size, 'sha256': evidence.sha(archive)}
+            index = {'schema': 'faberline.aw.sift-pilot.artifact-index.v2', 'descriptor_sha256': '1' * 64,
+                'source_commit': evidence.SOURCE, 'main_image_digest': 'sha256:' + evidence.IMAGE_INDEX,
+                'driver_source_commit': '2' * 40, 'driver_manifest_sha256': '3' * 64, 'files': [entry]}
+            value = dict(index, artifact_dir=str(root)); value.pop('files')
+            path = root / 'artifact-index.json'
+            evidence.write(path, index); value['artifact_index_sha256'] = evidence.sha(path)
+            self.assertEqual(set(evidence.artifacts(value)[1]), {'evidence.tar.gz'})
+            for fault in ('unknown', 'extra', 'hash', 'size'):
+                altered = copy.deepcopy(index)
+                if fault == 'unknown': altered['accepted'] = True
+                elif fault == 'extra': altered['files'].append(copy.deepcopy(entry))
+                elif fault == 'hash': altered['files'][0]['sha256'] = '4' * 64
+                else: altered['files'][0]['bytes'] = False
+                evidence.write(path, altered); value['artifact_index_sha256'] = evidence.sha(path)
+                with self.subTest(fault=fault), self.assertRaises(ValueError): evidence.artifacts(value)
 
     def test_duplicate_json_keys_are_refused(self):
         with self.assertRaisesRegex(ValueError, 'duplicate'):
@@ -166,9 +202,23 @@ class RawReadback(unittest.TestCase):
             rows.append({'method': 'GET', 'path': '/api/v1/traces/' + trace, 'request': None,
                 'response': {'spans': [x for x in api.rows['traces'] if x['trace_id'] == trace]}})
         if fault == 'partial': rows[0]['response']['partial'] = True
+        path = root / 'readback.sqlite'
+        database = sqlite3.connect(path)
+        database.execute('CREATE TABLE expected(signal TEXT,identity TEXT,seen INTEGER,event_id TEXT)')
+        from pilot_readback import identity
+        for signal, records in api.rows.items():
+            for record in records:
+                event_id = record['event_id']
+                if fault == 'database_identity' and signal == 'logs': event_id += '-changed'
+                database.execute('INSERT INTO expected VALUES(?,?,?,?)',
+                                 (signal, identity(record, signal), 1, event_id))
+        database.commit(); database.close(); files['readback.sqlite'] = path
         path = root / 'responses.gz'
         with gzip.open(path, 'wb') as output:
-            for sequence, row in enumerate(rows): output.write(encoded(dict(row, sequence=sequence)) + b'\n')
+            for sequence, row in enumerate(rows):
+                raw = encoded(dict(row, sequence=sequence))
+                if fault == 'duplicate_json' and sequence == 0: raw = b'{"sequence":99,' + raw[1:]
+                output.write(raw + b'\n')
         files['read-responses.jsonl.gz'] = path
         return files, {'run_id': 'a' * 32, 'project': 'pilot-project'}
 
@@ -178,7 +228,7 @@ class RawReadback(unittest.TestCase):
             self.assertEqual(evidence.complete(root, files, plan, seconds=1, rate=100), 100)
 
     def test_missing_duplicate_changed_and_partial_raw_data_cannot_pass(self):
-        for fault in ('missing', 'duplicate', 'histogram', 'partial'):
+        for fault in ('missing', 'duplicate', 'histogram', 'partial', 'database_identity', 'duplicate_json'):
             with self.subTest(fault=fault), tempfile.TemporaryDirectory() as temp:
                 root = Path(temp); files, plan = self.fixture(root, fault)
                 with self.assertRaises(ValueError): evidence.complete(root, files, plan, seconds=1, rate=100)

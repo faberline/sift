@@ -92,7 +92,7 @@ report={'schema':'sift.local-candidate-check/v1','result':'passed','production_a
     'checks':{name:'passed' for name in ['format','locked_build','pinned_core_build_stamp','full_rust_suite',
         'required_environment_tests','clippy','strict_architecture','release_contract',
         'production_receipt_controls','production_preparation_controls','production_runtime_controls',
-        'production_comparison_controls','production_load_driver','production_pilot_controls','official_prometheus_oracle',
+        'production_comparison_controls','production_load_driver','production_pilot_controls','production_kind_controls','official_prometheus_oracle',
         'remote_write_compliance','docker_named_volume']}}
 path=Path(output)
 fd,temporary=tempfile.mkstemp(prefix='.sift-candidate-check-',dir=path.parent)

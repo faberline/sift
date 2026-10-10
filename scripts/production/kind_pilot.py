@@ -9,6 +9,7 @@ import base64
 import fcntl
 import gzip
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -496,7 +497,7 @@ def run(value, output):
         require(len(service.restarts) == 2 and len(native) == 5, 'scenario totals differ')
         for name, limit in (('logs', 2), ('metrics', 2), ('traces', 1)):
             require(result['query_p95_seconds'][name] <= limit, 'query latency limit exceeded')
-        result.update({'schema': 'sift.kind-pilot-result/v1', 'descriptor_sha256': binding,
+        result.update({'schema': 'sift.kind-pilot-result/v2', 'descriptor_sha256': binding,
             'source_commit': SOURCE, 'main_image_digest': value['main_image_digest'],
             'driver_source_commit': value['driver_source_commit'], 'driver_manifest_sha256': value['driver_manifest_sha256'],
             'gnu_binary_sha256': BINARY_SHA, 'environment': 'kind',
