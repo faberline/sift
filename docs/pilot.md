@@ -73,3 +73,29 @@ Use the exact tested Linux binary and record its hash.
 Use private Services and bounded temporary storage for the first trial.
 Check the full GKE source path separately before relying on node collectors.
 Remove the trial resources after recording the result.
+
+
+## Tracked local kind route
+
+The app adapter is `scripts/production/kind_pilot.py`.
+Its phases are `render`, `run`, and `control`.
+Each phase accepts `--input` and `--output` JSON files.
+The independent verifier is `scripts/production/kind_pilot_evidence.py`.
+It accepts the same two file flags.
+AW must invoke these tracked files from a clean driver revision.
+AW owns the runtime, clocks, native handles, container control and cleanup.
+Sift owns the scenario and complete raw-data acceptance.
+
+The runtime image source stays separate from the driver source.
+The frozen pilot image is a605ae3eb16d41c3259ea247fef25788bfba4e3a.
+A new driver build stamp cannot relabel this image.
+The run requires 100 items/s for 1,800 paced seconds and 180,000 items.
+It requires two real container restarts at paced seconds 0 and 900.
+It requires all twelve checks and a complete raw API and SQLite comparison.
+A reduced offline fixture cannot accept the full runtime pilot.
+
+The adapter has offline protocol and evidence tests in `test_kind_pilot.py`.
+The full candidate gate includes these tests without dropping prior commands.
+The new driver and the frozen runtime each need their own source-bound gate.
+The common AW route remains a separate implementation and lifecycle gate.
+This app adapter alone does not prove a full kind run, GKE or a production rating.

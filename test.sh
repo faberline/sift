@@ -68,6 +68,7 @@ if [[ "${1:-}" == "--candidate" ]]; then
   SIFT_PRODUCTION_TEST_BIN="${CARGO_TARGET_DIR:-$repo_root/target}/debug/sift" \
     python3 -B scripts/production/test_load.py
   python3 -B scripts/production/test_pilot.py
+  python3 -B scripts/production/test_kind_pilot.py
   python3 -B scripts/release/make-gke-release-receipt.py --self-test
   source scripts/prepare-prometheus-oracle.sh
   verify_official_promql_oracle
