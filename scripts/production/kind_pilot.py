@@ -16,13 +16,14 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import time
 import uuid
 from pathlib import Path
 from kind_pilot_evidence import (ARTIFACT_ROOT, BINARY_SHA, CONTROL_ROOT, EXPECTED_UID,
-    IMAGE_INDEX, SOURCE, canonical, closed, hash_value, pack_evidence, read, regular,
+    IMAGE_INDEX, SOURCE, canonical, closed, decode, hash_value, pack_evidence, read, regular,
     require, sha, write)
 from load_client import Api
 import run_pilot
@@ -35,6 +36,173 @@ RUN_PATHS = {'run_input': '/work/control/run-input.json', 'run_result': '/work/c
     'artifact_root': '/work/artifacts/'}
 REQUEST_KEYS = {'schema', 'descriptor_sha256', 'pod_uid', 'server_container', 'restart_index',
                 'paced_seconds', 'request_id', 'action'}
+NATIVE_ROOT = Path('/work/control/native-jobs')
+NATIVE_KEYS = {'schema', 'attempt_id', 'runner_handle_id', 'mailbox_path', 'policy_path',
+               'policy_sha256', 'max_invocations'}
+NATIVE_ACK_KEYS = {'schema', 'attempt_id', 'descriptor_sha256', 'pod_uid', 'runner_handle_id',
+    'request_id', 'sequence', 'request_sha256', 'policy_sha256', 'driver_manifest_sha256',
+    'runtime_image_digest', 'grant_id', 'host_kubectl_handle_id', 'guest_launcher_handle_id',
+    'child_handle_id', 'child_birth', 'snapshot', 'transport_status', 'reason_code',
+    'exec_transition', 'exec_errno', 'actual_wait_status', 'child_returncode', 'host_wait_returncode',
+    'stdout_b64', 'stdout_bytes', 'stdout_sha256', 'stderr_b64', 'stderr_bytes', 'stderr_sha256'}
+NATIVE_FAILURES = {'request_refused', 'policy_mismatch', 'snapshot_mismatch', 'snapshot_unsealed',
+    'birth_missing', 'release_missing', 'exec_error', 'output_overflow', 'deadline',
+    'wait_missing', 'host_wait_missing', 'worker_failed'}
+
+
+def bounded_int(value, minimum, maximum):
+    require(type(value) is int and minimum <= value <= maximum, 'native integer differs')
+    return value
+
+
+def native_id(value):
+    require(isinstance(value, str) and re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', value),
+            'native handle ID differs')
+    return value
+
+
+def native_json(path, limit):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+    with os.fdopen(fd, 'rb') as source:
+        require(stat.S_ISREG(os.fstat(source.fileno()).st_mode), 'native file is not regular')
+        raw = source.read(limit + 1)
+    require(len(raw) <= limit, 'native file exceeds its limit')
+    return raw, decode(raw)
+
+
+def validate_native(value):
+    closed(value, NATIVE_KEYS, 'aw.kind.native-jobs/v1')
+    native_id(value['attempt_id'])
+    native_id(value['runner_handle_id'])
+    bounded_int(value['max_invocations'], 1, 32)
+    require(value['mailbox_path'] == str(NATIVE_ROOT) and
+            value['policy_path'] == str(NATIVE_ROOT / 'policy.json'), 'native mailbox paths differ')
+    require(NATIVE_ROOT.is_dir() and not NATIVE_ROOT.is_symlink(), 'native mailbox is not a directory')
+    raw, policy = native_json(regular(value['policy_path'], 128 * 1024), 128 * 1024)
+    require(hashlib.sha256(raw).hexdigest() == hash_value(value['policy_sha256']), 'native policy changed')
+    require(isinstance(policy, dict) and
+            type(policy.get('max_invocations')) is int and
+            policy['max_invocations'] == value['max_invocations'], 'native count cap differs')
+    # AW owns the operation policy. Source checks only its explicit binding and count cap.
+    return value
+
+
+def native_ack(value, request, policy_sha256):
+    closed(value, NATIVE_ACK_KEYS, 'aw.kind.native-job-ack/v1')
+    require(len(canonical(value)) <= 262144, 'native ack exceeds its limit')
+    for key in ('attempt_id', 'descriptor_sha256', 'pod_uid', 'runner_handle_id', 'request_id',
+                'sequence', 'driver_manifest_sha256', 'runtime_image_digest'):
+        require(value[key] == request[key], 'native ack binding differs')
+    bounded_int(value['sequence'], 1, 32)
+    require(value['request_sha256'] == hashlib.sha256(canonical(request)).hexdigest() and
+            value['policy_sha256'] == policy_sha256, 'native ack hash differs')
+    require(value['transport_status'] in ('completed', 'failed'), 'native transport status differs')
+    require(value['exec_transition'] in ('sealed_fd_exec', 'not_released', 'exec_error', 'unknown'),
+            'native exec transition differs')
+    for key in ('grant_id', 'host_kubectl_handle_id', 'guest_launcher_handle_id', 'child_handle_id'):
+        if value[key] is not None:
+            native_id(value[key])
+    if value['child_birth'] is not None:
+        birth = value['child_birth']
+        require(isinstance(birth, dict) and set(birth) ==
+                {'pid', 'ppid', 'uid', 'pgid', 'sid', 'pid_namespace_inode', 'start_ticks'},
+                'native birth fields differ')
+        for key in ('pid', 'ppid', 'pgid', 'sid', 'pid_namespace_inode', 'start_ticks'):
+            bounded_int(birth[key], 1, 2 ** 64 - 1)
+        require(type(birth['uid']) is int and birth['uid'] == EXPECTED_UID, 'native child UID differs')
+    if value['snapshot'] is not None:
+        snapshot = value['snapshot']
+        require(isinstance(snapshot, dict) and set(snapshot) ==
+                {'snapshot_id', 'worker_fd', 'child_fd', 'dev', 'ino', 'bytes', 'sha256', 'seals'},
+                'native snapshot fields differ')
+        native_id(snapshot['snapshot_id'])
+        for key in ('worker_fd', 'child_fd', 'dev'):
+            bounded_int(snapshot[key], 0, 2 ** 64 - 1)
+        bounded_int(snapshot['ino'], 1, 2 ** 64 - 1)
+        bounded_int(snapshot['bytes'], 1, 256 * 1024 * 1024)
+        bounded_int(snapshot['seals'], 0, 2 ** 32 - 1)
+        require(snapshot['sha256'] == BINARY_SHA and snapshot['seals'] & 15 == 15,
+                'native executable snapshot differs')
+    status, returncode = value['actual_wait_status'], value['child_returncode']
+    require((status is None) == (returncode is None), 'native child wait is incomplete')
+    if status is not None:
+        bounded_int(status, 0, 65535)
+        bounded_int(returncode, -255, 255)
+        require(os.waitstatus_to_exitcode(status) == returncode, 'native child wait status differs')
+    if value['host_wait_returncode'] is not None:
+        bounded_int(value['host_wait_returncode'], -255, 255)
+    if value['exec_errno'] is not None:
+        bounded_int(value['exec_errno'], 1, 4095)
+        require(value['exec_transition'] == 'exec_error', 'native exec errno differs')
+    else:
+        require(value['exec_transition'] != 'exec_error', 'native exec errno is missing')
+    streams = []
+    for prefix in ('stdout', 'stderr'):
+        raw = value[prefix + '_b64']
+        require(isinstance(raw, str) and len(raw) <= 87384, 'native output encoding exceeds its limit')
+        decoded = base64.b64decode(raw, validate=True)
+        require(base64.b64encode(decoded).decode() == raw, 'native output encoding differs')
+        bounded_int(value[prefix + '_bytes'], 0, request[prefix + '_max_bytes'])
+        require(len(decoded) == value[prefix + '_bytes'] and
+                hashlib.sha256(decoded).hexdigest() == value[prefix + '_sha256'], 'native output hash differs')
+        streams.append(decoded)
+    if value['transport_status'] == 'failed':
+        require(isinstance(value['reason_code'], str) and value['reason_code'] in NATIVE_FAILURES,
+                'native failure reason differs')
+        raise ValueError('AW native job transport failed')
+    require(value['reason_code'] is None and value['exec_errno'] is None and
+            value['exec_transition'] == 'sealed_fd_exec' and value['host_wait_returncode'] == 0 and
+            all(value[key] is not None for key in ('grant_id', 'host_kubectl_handle_id',
+                'guest_launcher_handle_id', 'child_handle_id', 'child_birth', 'snapshot',
+                'actual_wait_status', 'child_returncode')), 'native job completion is incomplete')
+    return subprocess.CompletedProcess(request['argv'], returncode, *streams)
+
+
+class NativeJobs:
+    """Source mailbox client. AW alone launches and waits for native children."""
+    def __init__(self, run_input):
+        self.run_input = run_input
+        self.binding = validate_native(run_input['native_jobs'])
+        self.sequence = 0
+        self.last_ack = None
+
+    def invoke(self, operation, argv, credential_file_refs):
+        validate_native(self.binding)
+        require(operation in ('build-info', 'collector') and isinstance(argv, list) and 1 <= len(argv) <= 64 and
+                all(isinstance(x, str) and '\0' not in x and len(x.encode()) <= 4096 for x in argv) and
+                argv[0] == '/work/sift', 'native operation differs')
+        require(credential_file_refs == ({} if operation == 'build-info' else
+                {'SIFT_TOKEN': '/credentials/collector'}), 'native credential references differ')
+        require(self.sequence < self.binding['max_invocations'], 'native invocation cap reached')
+        self.sequence += 1
+        request_id = uuid.uuid4().hex
+        prefix = f'{self.sequence:02d}-{request_id}'
+        require(not list(NATIVE_ROOT.glob(f'{self.sequence:02d}-*-request.json')),
+                'native sequence has already been published')
+        request = {'schema': 'aw.kind.native-job-request/v1',
+            'attempt_id': self.binding['attempt_id'], 'descriptor_sha256': self.run_input['descriptor_sha256'],
+            'pod_uid': self.run_input['pod_uid'], 'runner_handle_id': self.binding['runner_handle_id'],
+            'request_id': request_id, 'sequence': self.sequence, 'operation': operation, 'argv': argv,
+            'executable_path': '/work/sift', 'executable_sha256': BINARY_SHA, 'cwd': str(ARTIFACT_ROOT),
+            'credential_file_refs': credential_file_refs,
+            'requested_timeout_ms': 10000 if operation == 'build-info' else 30000,
+            'stdout_max_bytes': 65536, 'stderr_max_bytes': 65536,
+            'driver_manifest_sha256': self.run_input['driver_manifest_sha256'],
+            'runtime_image_digest': self.run_input['main_image_digest']}
+        ack_path = NATIVE_ROOT / (prefix + '-ack.json')
+        require(not ack_path.exists() and not ack_path.is_symlink(), 'native ack already exists')
+        write(NATIVE_ROOT / (prefix + '-request.json'), request)
+        until = time.monotonic() + request['requested_timeout_ms'] / 1000 + 10
+        while time.monotonic() < until:
+            if ack_path.exists() or ack_path.is_symlink():
+                raw, ack = native_json(ack_path, 262144)
+                answer = native_ack(ack, request, self.binding['policy_sha256'])
+                self.last_ack = {'request_id': request_id, 'sequence': self.sequence,
+                    'request_sha256': hashlib.sha256(canonical(request)).hexdigest(),
+                    'ack_sha256': hashlib.sha256(raw).hexdigest()}
+                return answer
+            time.sleep(.1)
+        raise ValueError('AW native job ack did not arrive before timeout')
 
 
 def source_sha(value):
@@ -327,8 +495,9 @@ class RecordingApi(Api):
             os.fsync(source.fileno())
 
 class Service:
-    def __init__(self, descriptor_sha256):
-        self.binding = descriptor_sha256
+    def __init__(self, run_input):
+        self.binding = run_input['descriptor_sha256']
+        self.jobs = NativeJobs(run_input)
         self.project = os.environ['TRIAL_PROJECT']
         self.binary = Path('/work/sift')
         self.token_file = Path('/credentials/admin')
@@ -343,7 +512,9 @@ class Service:
         shutil.copyfile(Path('/proc') / str(pid) / 'root/usr/local/bin/sift', self.binary)
         self.binary.chmod(0o700)
         require(sha(self.binary) == BINARY_SHA, 'collector binary differs')
-        info = json.loads(subprocess.check_output([str(self.binary), 'acceptance-build-info'], timeout=10))
+        answer = self.jobs.invoke('build-info', [str(self.binary), 'acceptance-build-info'], {})
+        require(answer.returncode == 0, 'collector build info failed')
+        info = decode(answer.stdout)
         require(info['git_sha'] == SOURCE and info['version'] == '0.2.0' and
                 info['target'] == 'x86_64-unknown-linux-gnu', 'collector build stamp differs')
 
@@ -393,17 +564,15 @@ class Service:
         self.paused = None
 
     def collect(self, source, state, source_id, retries=2):
-        env = {key: value for key, value in os.environ.items() if not key.startswith('SIFT_')}
-        env['SIFT_TOKEN'] = Path('/credentials/collector').read_text().strip()
-        answer = subprocess.run([str(self.binary), 'collect', '--source', str(source), '--source-id', source_id,
+        answer = self.jobs.invoke('collector', [str(self.binary), 'collect', '--source', str(source), '--source-id', source_id,
             '--data-dir', str(state), '--endpoint', self.endpoint, '--project', self.project,
             '--environment', 'pilot', '--format', 'json', '--max-retries', str(retries),
-            '--request-timeout-secs', '2'], env=env, capture_output=True, timeout=30)
+            '--request-timeout-secs', '2'], {'SIFT_TOKEN': '/credentials/collector'})
         # Collector output has counters only. No environment or token is copied.
         evidence = ARTIFACT_ROOT / ('collector-' + str(time.time_ns()) + '.json')
         write(evidence,
               {'returncode': answer.returncode, 'stdout': answer.stdout.decode(errors='replace'),
-               'stderr': answer.stderr.decode(errors='replace')})
+               'stderr': answer.stderr.decode(errors='replace'), 'native_job': self.jobs.last_ack})
         self.collector_files.append(evidence)
         return answer
 
@@ -453,7 +622,7 @@ def run(value, output):
     run_id = uuid.uuid4().hex
     began = time.time()
     try:
-        service = Service(binding)
+        service = Service(value)
         api = RecordingApi(service.endpoint, service.project, service.token_file)
         receiver = Receiver()
         permission_check(api)
@@ -542,8 +711,13 @@ def run(value, output):
 def validate_run(value):
     closed(value, {'schema', 'phase', 'descriptor_sha256', 'paced_seconds', 'items_per_second',
                    'load_seconds', 'expected_items', 'paths', 'source_commit', 'main_image_digest',
-                   'pod_uid', 'restart_seconds', 'driver_source_commit', 'driver_manifest_sha256'}, 'faberline.aw.sift-pilot.run-input.v2')
+                   'pod_uid', 'restart_seconds', 'driver_source_commit', 'driver_manifest_sha256',
+                   'native_jobs'}, 'faberline.aw.sift-pilot.run-input.v3')
     binding = hash_value(value['descriptor_sha256'])
+    for key in ('paced_seconds', 'items_per_second', 'load_seconds', 'expected_items'):
+        bounded_int(value[key], 0, 180000)
+    require(isinstance(value['restart_seconds'], list) and
+            all(type(second) is int for second in value['restart_seconds']), 'restart times differ')
     require(value['phase'] == 'load' and value['paced_seconds'] == 0 and value['items_per_second'] == 100 and
             value['load_seconds'] == 1800 and value['expected_items'] == 180000 and
             value['source_commit'] == SOURCE and value['pod_uid'] == os.environ['POD_UID'] and
@@ -554,6 +728,7 @@ def validate_run(value):
         'control_input': '/work/control/control-input.json', 'control_result': '/work/control/control-result.json',
         'artifact_root': '/work/artifacts/'}, 'load paths differ')
     validate_driver(value['driver_source_commit'], value['driver_manifest_sha256'])
+    validate_native(value['native_jobs'])
     return value
 
 

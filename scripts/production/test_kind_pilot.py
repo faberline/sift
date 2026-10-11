@@ -2,6 +2,7 @@
 import base64
 import copy
 import gzip
+import hashlib
 import io
 import json
 import sqlite3
@@ -29,12 +30,50 @@ def render_request():
 
 
 def run_request():
-    return {'schema': 'faberline.aw.sift-pilot.run-input.v2', 'phase': 'load',
+    return {'schema': 'faberline.aw.sift-pilot.run-input.v3', 'phase': 'load',
         'descriptor_sha256': '1' * 64, 'paced_seconds': 0, 'items_per_second': 100,
         'load_seconds': 1800, 'expected_items': 180000, 'paths': app.RUN_PATHS,
         'source_commit': evidence.SOURCE, 'main_image_digest': 'sha256:' + evidence.IMAGE_INDEX,
         'pod_uid': 'pod-one', 'restart_seconds': [0, 900], 'driver_source_commit': '2' * 40,
-        'driver_manifest_sha256': '3' * 64}
+        'driver_manifest_sha256': '3' * 64, 'native_jobs': native_binding()}
+
+
+def native_binding(policy_sha='4' * 64):
+    return {'schema': 'aw.kind.native-jobs/v1', 'attempt_id': 'attempt-one',
+        'runner_handle_id': 'runner-one', 'mailbox_path': str(app.NATIVE_ROOT),
+        'policy_path': str(app.NATIVE_ROOT / 'policy.json'), 'policy_sha256': policy_sha,
+        'max_invocations': 7}
+
+
+def native_request():
+    return {'schema': 'aw.kind.native-job-request/v1', 'attempt_id': 'attempt-one',
+        'descriptor_sha256': '1' * 64, 'pod_uid': 'pod-one', 'runner_handle_id': 'runner-one',
+        'request_id': '5' * 32, 'sequence': 1, 'operation': 'build-info',
+        'argv': ['/work/sift', 'acceptance-build-info'], 'executable_path': '/work/sift',
+        'executable_sha256': evidence.BINARY_SHA, 'cwd': str(app.ARTIFACT_ROOT),
+        'credential_file_refs': {}, 'requested_timeout_ms': 10000,
+        'stdout_max_bytes': 65536, 'stderr_max_bytes': 65536,
+        'driver_manifest_sha256': '3' * 64, 'runtime_image_digest': 'sha256:' + evidence.IMAGE_INDEX}
+
+
+def native_answer(request, returncode=0, stdout=b'build-info', stderr=b''):
+    value = {key: request[key] for key in ('attempt_id', 'descriptor_sha256', 'pod_uid',
+        'runner_handle_id', 'request_id', 'sequence', 'driver_manifest_sha256', 'runtime_image_digest')}
+    value.update({'schema': 'aw.kind.native-job-ack/v1',
+        'request_sha256': hashlib.sha256(evidence.canonical(request)).hexdigest(),
+        'policy_sha256': '4' * 64, 'grant_id': 'grant-one', 'host_kubectl_handle_id': 'host-one',
+        'guest_launcher_handle_id': 'guest-one', 'child_handle_id': 'child-one',
+        'child_birth': {'pid': 20, 'ppid': 19, 'uid': 65532, 'pgid': 19, 'sid': 19,
+                        'pid_namespace_inode': 123, 'start_ticks': 42},
+        'snapshot': {'snapshot_id': 'snapshot-one', 'worker_fd': 4, 'child_fd': 4,
+                     'dev': 0, 'ino': 22, 'bytes': 1024, 'sha256': evidence.BINARY_SHA, 'seals': 15},
+        'transport_status': 'completed', 'reason_code': None, 'exec_transition': 'sealed_fd_exec',
+        'exec_errno': None, 'actual_wait_status': returncode << 8, 'child_returncode': returncode,
+        'host_wait_returncode': 0})
+    for prefix, raw in [('stdout', stdout), ('stderr', stderr)]:
+        value.update({prefix + '_b64': base64.b64encode(raw).decode(), prefix + '_bytes': len(raw),
+                      prefix + '_sha256': hashlib.sha256(raw).hexdigest()})
+    return value
 
 
 class Contract(unittest.TestCase):
@@ -70,11 +109,14 @@ class Contract(unittest.TestCase):
         with self.assertRaises(ValueError): app.render(request)
 
     def test_run_never_accepts_a_shorter_or_changed_workload(self):
-        with patch.dict(app.os.environ, {'POD_UID': 'pod-one'}), patch.object(app, 'validate_driver') as driver:
+        with patch.dict(app.os.environ, {'POD_UID': 'pod-one'}), patch.object(app, 'validate_driver'), \
+             patch.object(app, 'validate_native'):
             self.assertEqual(app.validate_run(run_request()), run_request())
             for field, value in [('items_per_second', 10), ('load_seconds', 3),
                                  ('expected_items', 300), ('restart_seconds', [0, 1]),
-                                 ('pod_uid', 'another-pod'), ('source_commit', '4' * 40)]:
+                                 ('pod_uid', 'another-pod'), ('source_commit', '4' * 40),
+                                 ('paced_seconds', False), ('restart_seconds', [False, 900]),
+                                 ('schema', 'faberline.aw.sift-pilot.run-input.v2')]:
                 with self.subTest(field=field):
                     request = run_request(); request[field] = value
                     with self.assertRaises(ValueError): app.validate_run(request)
@@ -141,6 +183,136 @@ class Contract(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'birth identity changed'):
                     app.signal_owned(123, expected, app.signal.SIGTERM)
                 send.assert_not_called()
+
+
+class NativeMailbox(unittest.TestCase):
+    def test_completed_build_info_and_collector_return_actual_outputs_and_codes(self):
+        for operation, code in [('build-info', 0), ('collector', 0), ('collector', 1)]:
+            with self.subTest(operation=operation, code=code):
+                request = native_request(); request['operation'] = operation
+                ack = native_answer(request, code, b'counter', b'outage' if code else b'')
+                answer = app.native_ack(ack, request, '4' * 64)
+                self.assertEqual(answer.returncode, code)
+                self.assertEqual(answer.stdout, b'counter')
+                self.assertEqual(answer.stderr, b'outage' if code else b'')
+
+    def test_failed_transport_keeps_real_child_zero_from_becoming_success(self):
+        for reason in sorted(app.NATIVE_FAILURES):
+            ack = native_answer(native_request())
+            ack.update(transport_status='failed', reason_code=reason)
+            with self.subTest(reason=reason), self.assertRaisesRegex(ValueError, 'transport failed'):
+                app.native_ack(ack, native_request(), '4' * 64)
+        ack = native_answer(native_request())
+        ack.update(transport_status='failed', reason_code='host_wait_missing', host_wait_returncode=None)
+        with self.assertRaises(ValueError): app.native_ack(ack, native_request(), '4' * 64)
+        ack.update(grant_id=None, host_kubectl_handle_id=None, guest_launcher_handle_id=None,
+                   child_handle_id=None, child_birth=None, snapshot=None, exec_transition='not_released',
+                   actual_wait_status=None, child_returncode=None)
+        with self.assertRaises(ValueError): app.native_ack(ack, native_request(), '4' * 64)
+
+    def test_ack_refuses_changed_binding_unknown_fields_missing_wait_and_fake_birth(self):
+        mutations = [('schema', 'unknown'), ('request_id', '6' * 32), ('sequence', True),
+            ('request_sha256', '0' * 64), ('policy_sha256', '0' * 64), ('pod_uid', 'other'),
+            ('runtime_image_digest', 'sha256:' + '0' * 64), ('runner_handle_id', 'other'),
+            ('driver_manifest_sha256', '0' * 64), ('unknown', True), ('grant_id', None),
+            ('actual_wait_status', None), ('actual_wait_status', False), ('actual_wait_status', 256),
+            ('child_returncode', True), ('host_wait_returncode', None), ('host_wait_returncode', False),
+            ('host_wait_returncode', 1), ('exec_transition', 'unknown'), ('exec_errno', 2),
+            ('child_birth', None), ('snapshot', None)]
+        for field, changed in mutations:
+            ack = native_answer(native_request()); ack[field] = changed
+            with self.subTest(field=field, changed=changed), self.assertRaises(ValueError):
+                app.native_ack(ack, native_request(), '4' * 64)
+        for section, field, changed in [('child_birth', 'uid', 0), ('child_birth', 'pid', True),
+            ('child_birth', 'extra', 0), ('snapshot', 'seals', 7), ('snapshot', 'seals', True),
+            ('snapshot', 'sha256', '0' * 64), ('snapshot', 'bytes', 0), ('snapshot', 'extra', 0)]:
+            ack = native_answer(native_request()); ack[section][field] = changed
+            with self.subTest(section=section, field=field), self.assertRaises(ValueError):
+                app.native_ack(ack, native_request(), '4' * 64)
+
+    def test_ack_streams_refuse_bad_base64_counts_hashes_and_overflow(self):
+        for field, changed in [('stdout_b64', '?'), ('stdout_b64', 'aA==\n'),
+                              ('stdout_bytes', True), ('stdout_bytes', 0),
+                              ('stdout_sha256', '0' * 64), ('stderr_bytes', 65537)]:
+            ack = native_answer(native_request()); ack[field] = changed
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                app.native_ack(ack, native_request(), '4' * 64)
+        ack = native_answer(native_request(), stdout=b'x' * 65537)
+        with self.assertRaises(ValueError): app.native_ack(ack, native_request(), '4' * 64)
+        ack = native_answer(native_request(), stdout=b'', stderr=b'')
+        self.assertEqual(app.native_ack(ack, native_request(), '4' * 64).stdout, b'')
+
+    def test_policy_uses_exact_bytes_fixed_paths_and_actual_integer_cap(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(app, 'NATIVE_ROOT', Path(temp)):
+            root = Path(temp); policy = root / 'policy.json'
+            policy.write_bytes(b'{"max_invocations":7}\n')
+            binding = native_binding(evidence.sha(policy))
+            self.assertEqual(app.validate_native(binding), binding)
+            for field, changed in [('schema', 'unknown'), ('max_invocations', True),
+                ('max_invocations', 33), ('max_invocations', 8), ('mailbox_path', '../foreign'),
+                ('policy_path', str(root / 'other.json')), ('policy_sha256', '0' * 64), ('extra', 0)]:
+                bad = copy.deepcopy(binding); bad[field] = changed
+                with self.subTest(field=field), self.assertRaises(ValueError): app.validate_native(bad)
+            policy.write_bytes(b'{"max_invocations":7,"max_invocations":7}\n')
+            binding['policy_sha256'] = evidence.sha(policy)
+            with self.assertRaisesRegex(ValueError, 'duplicate'): app.validate_native(binding)
+            policy.unlink(); policy.symlink_to(root / 'missing')
+            with self.assertRaises(ValueError): app.validate_native(binding)
+
+    def test_mailbox_publishes_atomic_requests_in_sequence_without_native_launches(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(app, 'NATIVE_ROOT', Path(temp)), \
+             patch.object(app.subprocess, 'Popen') as launch:
+            root = Path(temp); policy = root / 'policy.json'
+            policy.write_bytes(b'{"max_invocations":7}\n')
+            value = run_request(); value['native_jobs'] = native_binding(evidence.sha(policy))
+            original_write = app.write
+            def respond(path, request):
+                original_write(path, request)
+                self.assertRegex(path.name, r'^[0-9]{2}-[0-9a-f]{32}-request\.json$')
+                self.assertEqual(set(request), set(native_request()))
+                ack = native_answer(request, 1 if request['operation'] == 'collector' else 0)
+                ack['policy_sha256'] = evidence.sha(policy)
+                original_write(path.with_name(path.name.replace('-request.json', '-ack.json')), ack)
+            with patch.object(app, 'write', side_effect=respond):
+                client = app.NativeJobs(value)
+                self.assertEqual(client.invoke('build-info', ['/work/sift', 'acceptance-build-info'], {}).returncode, 0)
+                self.assertEqual(client.invoke('collector', ['/work/sift', 'collect'],
+                    {'SIFT_TOKEN': '/credentials/collector'}).returncode, 1)
+                self.assertEqual(client.sequence, 2)
+                self.assertEqual(client.last_ack['sequence'], 2)
+                self.assertEqual(len(list(root.glob('*-request.json'))), 2)
+                client.sequence = 7
+                with self.assertRaisesRegex(ValueError, 'cap'): client.invoke('build-info', ['/work/sift'], {})
+                client.sequence = 0
+                with self.assertRaisesRegex(ValueError, 'already'): client.invoke('build-info', ['/work/sift'], {})
+            launch.assert_not_called()
+
+    def test_mailbox_refuses_wrong_filename_binding_and_has_a_bounded_wait(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(app, 'NATIVE_ROOT', Path(temp)):
+            root = Path(temp); policy = root / 'policy.json'; policy.write_bytes(b'{"max_invocations":7}')
+            value = run_request(); value['native_jobs'] = native_binding(evidence.sha(policy))
+            original_write = app.write
+            def wrong_reply(path, request):
+                original_write(path, request)
+                ack = native_answer(request); ack['request_id'] = '0' * 32
+                ack['policy_sha256'] = evidence.sha(policy)
+                original_write(path.with_name(path.name.replace('-request.json', '-ack.json')), ack)
+            with patch.object(app, 'write', side_effect=wrong_reply):
+                with self.assertRaisesRegex(ValueError, 'binding'):
+                    app.NativeJobs(value).invoke('build-info', ['/work/sift'], {})
+            client = app.NativeJobs(value); client.sequence = 1
+            with patch.object(app.time, 'monotonic', side_effect=[0, 21]):
+                with self.assertRaisesRegex(ValueError, 'timeout'): client.invoke('build-info', ['/work/sift'], {})
+
+    def test_native_json_refuses_duplicate_keys_symlinks_and_oversized_files(self):
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / 'reply.json'
+            path.write_bytes(b'{"sequence":1,"sequence":1}')
+            with self.assertRaisesRegex(ValueError, 'duplicate'): app.native_json(path, 256)
+            path.write_bytes(b' ' * 257)
+            with self.assertRaisesRegex(ValueError, 'limit'): app.native_json(path, 256)
+            link = Path(temp) / 'link'; link.symlink_to(path)
+            with self.assertRaises(OSError): app.native_json(link, 256)
 
 
 class Archive(unittest.TestCase):

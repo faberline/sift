@@ -86,6 +86,22 @@ AW must invoke these tracked files from a clean driver revision.
 AW owns the runtime, clocks, native handles, container control and cleanup.
 Sift owns the scenario and complete raw-data acceptance.
 
+The run input uses `faberline.aw.sift-pilot.run-input.v3`.
+Its `native_jobs` field binds an AW attempt and runner handle.
+It also binds the fixed mailbox, policy file, policy hash and count cap.
+The mailbox is `/work/control/native-jobs`.
+The policy file is `/work/control/native-jobs/policy.json`.
+Source sends one request for each build-info or collector call.
+Requests use an increasing sequence and a new request ID.
+Collector requests reference `SIFT_TOKEN` as `/credentials/collector`.
+The request contains no token value.
+AW checks the policy and executes a sealed copy of the approved binary.
+A sealed copy cannot change while the child uses it.
+AW records each child identity before execution and its actual exit status.
+Source accepts only a bound completed reply with checked output hashes.
+A failed reply fails the run, even when the child returned zero.
+Source-visible replies do not replace AW's independent lifecycle record.
+
 The runtime image source stays separate from the driver source.
 The frozen pilot image is a605ae3eb16d41c3259ea247fef25788bfba4e3a.
 A new driver build stamp cannot relabel this image.
