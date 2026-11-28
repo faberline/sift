@@ -18,19 +18,9 @@ PHASES="${1:-${PHASES:-}}"
 selected="$(python3 -B "$here/phases.py" select --phases "$PHASES")"
 python3 -B "$here/phases.py" acceptance --phases "$PHASES" --evidence-dir "$EVIDENCE_DIR"
 
-# 1. The operator makes the ServiceAccount sift. Give it the pull secret, then
-#    delete every Pod that the operator made before the patch. A Pod gets the
-#    pull secret of its ServiceAccount only when it is created.
-deadline=$((SECONDS + 300))
-until kubectl -n "$NAMESPACE" get serviceaccount sift >/dev/null 2>&1; do
-  if ((SECONDS >= deadline)); then
-    echo "the operator did not make the ServiceAccount sift" >&2
-    exit 1
-  fi
-  sleep 5
-done
-kubectl -n "$NAMESPACE" patch serviceaccount sift --type merge \
-  -p '{"imagePullSecrets":[{"name":"ghcr-pull"}]}'
+# 1. The Sift CR sets spec.imagePullSecrets, so the operator puts the pull
+#    secret into every pod template. Delete the pods that the operator made
+#    before that, so that they start again with the secret.
 kubectl -n "$NAMESPACE" delete pod sift-all-0 --ignore-not-found
 kubectl -n "$NAMESPACE" delete pod -l app.kubernetes.io/instance=sift,app.kubernetes.io/managed-by=sift-operator --ignore-not-found
 
