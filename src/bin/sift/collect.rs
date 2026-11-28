@@ -41,6 +41,9 @@ pub(super) struct CollectArgs {
     /// Rotating projected ServiceAccount token. The file is read for every request.
     #[arg(long, env = "SIFT_TOKEN_FILE", conflicts_with = "token")]
     token_file: Option<PathBuf>,
+    /// Plain file with a static bearer token. The file is read once at start.
+    #[arg(long, env = "SIFT_STATIC_TOKEN_FILE", conflicts_with_all = ["token", "token_file"])]
+    static_token_file: Option<PathBuf>,
     /// Required audience in a projected ServiceAccount token.
     #[arg(long, env = "SIFT_TOKEN_AUDIENCE", default_value = "sift.axiom.dev")]
     token_audience: String,
@@ -178,6 +181,9 @@ pub(super) async fn collect(args: CollectArgs) -> Result<()> {
         },
         multiline_start: args.multiline_start,
     };
+    let static_token = args.static_token_file.is_some();
+    let token = resolve_static_token(args.static_token_file.as_deref(), args.token)?;
+    let token_file = if static_token { None } else { args.token_file };
     let metrics_task = if let Some(port) = args.metrics_port {
         let listener = tokio::net::TcpListener::bind((args.metrics_host, port)).await?;
         let router = sift::collector::collector_metrics_router(checkpoint_path.clone());
@@ -192,8 +198,8 @@ pub(super) async fn collect(args: CollectArgs) -> Result<()> {
             source,
             source_id,
             endpoint: args.endpoint,
-            token: args.token,
-            token_file: args.token_file,
+            token,
+            token_file,
             token_audience: args.token_audience,
             project: args.project,
             environment: args.environment,
@@ -217,6 +223,23 @@ pub(super) async fn collect(args: CollectArgs) -> Result<()> {
     print_json_terminal(summary)
 }
 
+fn resolve_static_token(
+    static_file: Option<&std::path::Path>,
+    token: Option<String>,
+) -> anyhow::Result<Option<String>> {
+    let Some(path) = static_file else {
+        return Ok(token);
+    };
+    let text = std::fs::read_to_string(path).map_err(|error| {
+        anyhow::anyhow!("cannot read static token file {}: {error}", path.display())
+    })?;
+    let text = text.trim();
+    if text.is_empty() {
+        anyhow::bail!("static token file {} is empty", path.display());
+    }
+    Ok(Some(text.to_string()))
+}
+
 fn parse_pod_label(text: &str) -> Result<sift::collector::PodLabelSelector, String> {
     sift::collector::PodLabelSelector::parse(text)
 }
@@ -230,14 +253,92 @@ fn agent_checkpoint_path(data_dir: &std::path::Path, source_id: &str) -> PathBuf
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use clap::Parser;
 
-    use super::CollectArgs;
+    use super::{resolve_static_token, CollectArgs};
 
     #[derive(Parser)]
     struct Wrapper {
         #[command(flatten)]
         args: CollectArgs,
+    }
+
+    #[test]
+    fn static_token_file_is_trimmed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        std::fs::write(&path, "tok\n").unwrap();
+        assert_eq!(
+            resolve_static_token(Some(path.as_path()), None).unwrap(),
+            Some("tok".to_string())
+        );
+        assert_eq!(
+            resolve_static_token(Some(path.as_path()), Some("other".to_string())).unwrap(),
+            Some("tok".to_string())
+        );
+    }
+
+    #[test]
+    fn static_token_file_empty_is_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("token");
+        std::fs::write(&path, "  \n").unwrap();
+        assert!(resolve_static_token(Some(path.as_path()), None).is_err());
+    }
+
+    #[test]
+    fn static_token_file_missing_is_error_with_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing-token");
+        let error = resolve_static_token(Some(path.as_path()), None).unwrap_err();
+        assert!(error.to_string().contains(&path.display().to_string()));
+    }
+
+    #[test]
+    fn no_static_token_file_keeps_token() {
+        assert_eq!(
+            resolve_static_token(None, Some("x".to_string())).unwrap(),
+            Some("x".to_string())
+        );
+        assert_eq!(resolve_static_token(None, None).unwrap(), None);
+    }
+
+    #[test]
+    fn static_token_file_conflicts_with_token() {
+        let parsed = Wrapper::try_parse_from([
+            "collect",
+            "--source",
+            "-",
+            "--static-token-file",
+            "x",
+            "--token",
+            "y",
+        ]);
+        assert!(parsed.is_err());
+    }
+
+    #[test]
+    fn static_token_file_conflicts_with_token_file() {
+        let parsed = Wrapper::try_parse_from([
+            "collect",
+            "--source",
+            "-",
+            "--static-token-file",
+            "x",
+            "--token-file",
+            "y",
+        ]);
+        assert!(parsed.is_err());
+    }
+
+    #[test]
+    fn static_token_file_flag_parses() {
+        let parsed =
+            Wrapper::try_parse_from(["collect", "--source", "-", "--static-token-file", "x"])
+                .unwrap();
+        assert_eq!(parsed.args.static_token_file, Some(PathBuf::from("x")));
     }
 
     #[test]
