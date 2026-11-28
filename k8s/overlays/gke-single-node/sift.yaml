@@ -4,6 +4,8 @@ metadata:
   name: sift
 spec:
   image: sift
+  imagePullSecrets:
+    - ghcr-pull
   topology: singleNode
   auth: "off"
   logs:
