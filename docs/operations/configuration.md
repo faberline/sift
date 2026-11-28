@@ -467,6 +467,7 @@ Variables are read at run time unless the row says otherwise. A name in backtick
 | `SIFT_K8S_AUDIENCE` | `sift serve` with `SIFT_AUTH=kubernetes` | sift.axiom.dev | Audience that a Kubernetes ServiceAccount token must have. |
 | `SIFT_TOKEN` | `sift query`, `tail`, `correlate`, `control`, `mcp`, `collect`, `scrape` | none | Bearer token for the Sift API. `collect` and `scrape` refuse it together with `SIFT_TOKEN_FILE`. |
 | `SIFT_TOKEN_FILE` | `sift collect`, `scrape`, `backup` | none | Projected ServiceAccount token file, read for each request. |
+| `SIFT_STATIC_TOKEN_FILE` | `sift serve` (control role) | none | File with a static bearer token that the control role sends to the Sift API. The file is read again for each request and trimmed. Precedence: `SIFT_TOKEN_FILE`, then this file, then `SIFT_TOKEN`. |
 | `SIFT_TOKEN_AUDIENCE` | `sift collect`, `backup` | sift.axiom.dev | Audience required in the projected ServiceAccount token. |
 
 ### Client and CLI
