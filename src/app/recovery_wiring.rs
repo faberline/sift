@@ -179,10 +179,24 @@ async fn commit_joint(
         .post(url.clone())
         .header("x-sift-project", project)
         .json(&serde_json::json!({"project":project}));
-    if let Ok(path) = std::env::var("SIFT_TOKEN_FILE") {
-        let token = service_auth::k8s::ProjectedTokenFile::new(path, "sift.axiom.dev").read()?;
-        request = request.bearer_auth(token.expose());
-    } else if let Ok(token) = std::env::var("SIFT_TOKEN") {
+    let projected = match std::env::var("SIFT_TOKEN_FILE") {
+        Ok(path) => Some(
+            service_auth::k8s::ProjectedTokenFile::new(path, "sift.axiom.dev")
+                .read()?
+                .expose()
+                .to_owned(),
+        ),
+        Err(_) => None,
+    };
+    let static_file = match std::env::var("SIFT_STATIC_TOKEN_FILE") {
+        Ok(path) => {
+            Some(super::control_jobs::read_static_token_file(&path).map_err(anyhow::Error::msg)?)
+        }
+        Err(_) => None,
+    };
+    if let Some(token) =
+        super::control_jobs::pick_token(projected, static_file, std::env::var("SIFT_TOKEN").ok())
+    {
         request = request.bearer_auth(token);
     }
     let data: DataRecovery = request.send().await?.error_for_status()?.json().await?;

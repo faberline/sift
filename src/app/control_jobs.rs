@@ -52,6 +52,8 @@ impl ServiceState {
         let token_file = std::env::var("SIFT_TOKEN_FILE")
             .ok()
             .map(|path| service_auth::k8s::ProjectedTokenFile::new(path, "sift.axiom.dev"));
+        let static_token_path = std::env::var("SIFT_STATIC_TOKEN_FILE").ok();
+        let plain_token = std::env::var("SIFT_TOKEN").ok();
         let directory = std::env::var("SIFT_WEBHOOK_SECRET_DIRECTORY")
             .unwrap_or_else(|_| "/var/run/secrets/sift/webhooks".into());
         let hosts = std::env::var("SIFT_WEBHOOK_ALLOWED_HOSTS")
@@ -74,14 +76,28 @@ impl ServiceState {
                 if !matches!(control.is_leader().await, Ok(true)) {
                     continue;
                 }
-                let api = match &token_file {
+                let projected = match &token_file {
                     Some(source) => match source.read() {
-                        Ok(token) => api.with_token(Some(token.expose().into())),
+                        Ok(token) => Some(token.expose().to_owned()),
                         Err(error) => {
                             tracing::warn!(%error, "control credential unavailable");
                             continue;
                         }
                     },
+                    None => None,
+                };
+                let static_file = match &static_token_path {
+                    Some(path) => match read_static_token_file(path) {
+                        Ok(token) => Some(token),
+                        Err(error) => {
+                            tracing::warn!(%error, "control credential unavailable");
+                            continue;
+                        }
+                    },
+                    None => None,
+                };
+                let api = match pick_token(projected, static_file, plain_token.clone()) {
+                    Some(token) => api.with_token(Some(token)),
                     None => api.clone(),
                 };
                 let evaluate_rules = chrono::Utc::now().timestamp() >= next_evaluation;
@@ -107,6 +123,27 @@ impl ServiceState {
         });
         Ok(Some(ControlWorker { stop, task }))
     }
+}
+
+/// Read the control token from a plain file. The caller reads it on each use.
+/// The file must hold a non-empty token after trimming.
+pub(crate) fn read_static_token_file(path: &str) -> Result<String, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot read static token file {path}: {error}"))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(format!("static token file {path} is empty"));
+    }
+    Ok(trimmed.to_owned())
+}
+
+/// Pick the first token that is set: projected, static file, then plain.
+pub(crate) fn pick_token(
+    token_file_jwt: Option<String>,
+    static_file: Option<String>,
+    plain: Option<String>,
+) -> Option<String> {
+    token_file_jwt.or(static_file).or(plain)
 }
 
 async fn run_cycle(
@@ -232,4 +269,72 @@ async fn run_cycle(
         .deliver_due(chrono::Utc::now().timestamp())
         .await
         .map_err(anyhow::Error::msg)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{pick_token, read_static_token_file};
+
+    #[test]
+    fn static_token_file_is_trimmed() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "tok\n").unwrap();
+        assert_eq!(
+            read_static_token_file(file.path().to_str().unwrap()),
+            Ok("tok".to_owned())
+        );
+    }
+
+    #[test]
+    fn static_token_file_refuses_an_empty_file() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(file.path(), "  \n").unwrap();
+        let path = file.path().to_str().unwrap();
+        let error = read_static_token_file(path).unwrap_err();
+        assert!(error.contains(path), "{error}");
+    }
+
+    #[test]
+    fn static_token_file_refuses_a_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("missing");
+        let path = path.to_str().unwrap();
+        let error = read_static_token_file(path).unwrap_err();
+        assert!(error.contains(path), "{error}");
+    }
+
+    #[test]
+    fn pick_token_prefers_the_projected_token() {
+        assert_eq!(
+            pick_token(Some("a".into()), Some("b".into()), Some("c".into())),
+            Some("a".to_owned())
+        );
+    }
+
+    #[test]
+    fn pick_token_prefers_the_static_file_over_the_plain_token() {
+        assert_eq!(
+            pick_token(None, Some("b".into()), Some("c".into())),
+            Some("b".to_owned())
+        );
+    }
+
+    #[test]
+    fn pick_token_keeps_the_plain_token_when_the_new_variable_is_unset() {
+        assert_eq!(
+            pick_token(None, None, Some("c".into())),
+            Some("c".to_owned())
+        );
+        assert_eq!(pick_token(None, None, None), None);
+    }
+
+    #[test]
+    fn static_token_file_is_read_again_on_each_call() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let path = file.path().to_str().unwrap();
+        std::fs::write(file.path(), "one").unwrap();
+        assert_eq!(read_static_token_file(path), Ok("one".to_owned()));
+        std::fs::write(file.path(), "two").unwrap();
+        assert_eq!(read_static_token_file(path), Ok("two".to_owned()));
+    }
 }
