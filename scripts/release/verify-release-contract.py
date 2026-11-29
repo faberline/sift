@@ -518,8 +518,9 @@ def check_promotion(app: App, text: str) -> None:
         f"{app.scripts_dir}/verify-release-artifacts.sh",
         "--mode candidate",
         "--mode public",
-        "single-node receipt step not yet wired",
-        "if: ${{ inputs.profile == 'single-node' }}",
+        "      - name: Check the single-node acceptance receipt shape\n        if: ${{ inputs.profile == 'single-node' }}\n",
+        "scripts/release/verify-single-node-receipt.py",
+        '--receipt "${{ steps.gke_receipt.outputs.receipt }}" --commit "$GITHUB_SHA"',
         "Decode and bind sanitized GKE receipt",
         '--gke-receipt "${{ steps.gke_receipt.outputs.receipt }}"',
         '--gke-receipt-sidecar "${{ steps.gke_receipt.outputs.sidecar }}"',
@@ -528,8 +529,12 @@ def check_promotion(app: App, text: str) -> None:
     ):
         if required not in text:
             fail(f"{label}: required fragment absent: {required!r}")
-    if text.index("single-node receipt step not yet wired") > text.index("Decode and bind sanitized GKE receipt"):
-        fail(f"{label}: the single-node stop must run before the production receipt step")
+    if "single-node receipt step not yet wired" in text:
+        fail(f"{label}: the old single-node stop text is still present")
+    if not text.index("Decode and bind sanitized GKE receipt") < text.index("Check the single-node acceptance receipt shape") < text.index("Verify tag ruleset, candidate receipt, and supply chain"):
+        fail(f"{label}: the single-node receipt step must run after the decode step and before the supply chain verifier")
+    if text.count('--profile "${{ inputs.profile }}"') != 4:
+        fail(f"{label}: all four artifact verifier calls must pass --profile")
     notes_call = 'bash scripts/release/profile-notes.sh "$RELEASE_PROFILE" >> release-notes.md'
     if not text.index("cat > release-notes.md <<EOF") < text.index(notes_call) < text.index("gh release create"):
         fail(f"{label}: the profile notes must be appended after the heredoc and before gh release create")
@@ -874,7 +879,7 @@ def run_fixture(app: App, maker) -> Tuple[int, int]:
 
 
 def watched_files() -> List[Path]:
-    paths = [APPS_SH, RECEIPT_MAKER, SHARED_CANDIDATE_VERIFIER, SHARED_ARTIFACT_VERIFIER, ROOT / "test.sh", ROOT / "tests/environment.lock.json"]
+    paths = [APPS_SH, RECEIPT_MAKER, SHARED_CANDIDATE_VERIFIER, SHARED_ARTIFACT_VERIFIER, ROOT / "scripts/release/verify-single-node-receipt.py", ROOT / "test.sh", ROOT / "tests/environment.lock.json"]
     for app in APPS.values():
         if app.onboarded:
             paths.extend([app.candidate_workflow, app.promotion_workflow])
@@ -939,8 +944,10 @@ def promotion_controls(app: App, text: str) -> List[Tuple[str, Callable[[], str]
         (f"{label}: profile default changed", lambda: replace_once(text, "        default: production\n", "        default: single-node\n", label)),
         (f"{label}: profile option dropped", lambda: replace_once(text, "          - single-node\n", "", label)),
         (f"{label}: profile input renamed", lambda: replace_once(text, "      profile:\n", "      release_profile:\n", label)),
-        (f"{label}: single-node stop reworded", lambda: replace_all(text, "single-node receipt step not yet wired", "single-node ok", label)),
-        (f"{label}: single-node stop made conditional on production", lambda: replace_all(text, "if: ${{ inputs.profile == 'single-node' }}", "if: ${{ inputs.profile == 'production' }}", label)),
+        (f"{label}: single-node receipt step dropped", lambda: replace_all(text, "Check the single-node acceptance receipt shape", "Check the receipt", label)),
+        (f"{label}: single-node receipt step made conditional on production", lambda: replace_all(text, "if: ${{ inputs.profile == 'single-node' }}", "if: ${{ inputs.profile == 'production' }}", label)),
+        (f"{label}: single-node receipt script dropped", lambda: replace_all(text, "scripts/release/verify-single-node-receipt.py", "scripts/release/true.py", label)),
+        (f"{label}: profile argument dropped from the artifact verifier", lambda: replace_all(text, '--profile "${{ inputs.profile }}"', "--no-profile", label)),
         (f"{label}: profile notes call dropped", lambda: replace_all(text, 'bash scripts/release/profile-notes.sh "$RELEASE_PROFILE" >> release-notes.md', "true", label)),
         (f"{label}: profile env bound to production", lambda: replace_once(text, "RELEASE_PROFILE: ${{ inputs.profile }}", "RELEASE_PROFILE: production", label)),
         (f"{label}: production receipt step renamed", lambda: replace_all(text, "      - name: Decode and bind sanitized GKE receipt\n", "      - name: Decode receipt\n", label)),

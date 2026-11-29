@@ -15,7 +15,7 @@ Usage: verify-release-artifacts.sh --app <sift|keep|relay|defer> \
      --candidate-run-id <id> --candidate-run-attempt <attempt> \
      --mode <candidate|fixture|public> \
   [--candidate-receipt-dir <dir> --release-assets-dir <dir> --output <path> \
-   --gke-receipt <path> --gke-receipt-sidecar <path>]
+   --gke-receipt <path> --gke-receipt-sidecar <path> --profile <production|single-node>]
 
 candidate: prove the immutable tag, tag ruleset, candidate run, receipt, image,
 and existing attestations. fixture: compare supplied candidate and release bytes
@@ -245,6 +245,13 @@ validate_gke_receipt() {
   root="$(jq -er '.image.root_digest' "$manifest")"
   amd64="$(jq -er '.image.amd64_digest' "$manifest")"
   arm64="$(jq -er '.image.arm64_digest' "$manifest")"
+  if [[ "$PROFILE" == single-node ]]; then
+    [[ "$APP" == sift ]] || fail "the single-node profile exists only for sift"
+    python3 "$SCRIPT_DIR/verify-single-node-receipt.py" --receipt "$receipt" --candidate-manifest "$manifest" --commit "$COMMIT" || fail "single-node acceptance receipt is incomplete"
+    GKE_RECEIPT_SHA256="$actual"
+    GKE_RECEIPT_SIDECAR_SHA256="$(sha256_file "$sidecar")"
+    return
+  fi
   if [[ "$APP" == sift && "${TAG#sift@}" != 0.1.* ]]; then
     python3 "$SCRIPT_DIR/verify-production-receipt.py" --receipt "$receipt" --candidate-manifest "$manifest" || fail "production acceptance receipt is incomplete"
     return
@@ -367,12 +374,12 @@ verify_public_release() {
 
 if [[ "${BASH_SOURCE[0]}" != "$0" ]]; then return 0; fi
 
-APP=""; REPO=""; TAG=""; COMMIT=""; CANDIDATE_RUN_ID=""; CANDIDATE_RUN_ATTEMPT=""; MODE=""; CANDIDATE_RECEIPT_DIR=""; RELEASE_ASSETS_DIR=""; OUTPUT=""; GKE_RECEIPT=""; GKE_RECEIPT_SIDECAR=""; GKE_RECEIPT_SHA256=""; GKE_RECEIPT_SIDECAR_SHA256=""
+APP=""; REPO=""; TAG=""; COMMIT=""; CANDIDATE_RUN_ID=""; CANDIDATE_RUN_ATTEMPT=""; MODE=""; CANDIDATE_RECEIPT_DIR=""; RELEASE_ASSETS_DIR=""; OUTPUT=""; GKE_RECEIPT=""; GKE_RECEIPT_SIDECAR=""; GKE_RECEIPT_SHA256=""; GKE_RECEIPT_SIDECAR_SHA256=""; PROFILE="production"
 while [[ $# -gt 0 ]]; do
   [[ $# -ge 2 ]] || usage
   case "$1" in
     --app) APP="$2" ;; --repo) REPO="$2" ;; --tag) TAG="$2" ;; --commit) COMMIT="$2" ;; --candidate-run-id) CANDIDATE_RUN_ID="$2" ;; --candidate-run-attempt) CANDIDATE_RUN_ATTEMPT="$2" ;;
-    --mode) MODE="$2" ;; --candidate-receipt-dir) CANDIDATE_RECEIPT_DIR="$2" ;; --release-assets-dir) RELEASE_ASSETS_DIR="$2" ;; --output) OUTPUT="$2" ;;
+    --mode) MODE="$2" ;; --candidate-receipt-dir) CANDIDATE_RECEIPT_DIR="$2" ;; --release-assets-dir) RELEASE_ASSETS_DIR="$2" ;; --output) OUTPUT="$2" ;; --profile) PROFILE="$2" ;;
     --gke-receipt) GKE_RECEIPT="$2" ;; --gke-receipt-sidecar) GKE_RECEIPT_SIDECAR="$2" ;;
     *) usage ;;
   esac
@@ -384,6 +391,7 @@ release_app_uses_shared_scripts "$APP" || fail "$APP verifies with apps/$APP/scr
 RECEIPT_NAME="$(release_app_receipt_name "$APP")"
 [[ "$REPO" == "$RELEASE_REPO" && "$TAG" =~ ^${APP}@[0-9]+\.[0-9]+\.[0-9]+$ && "$COMMIT" =~ ^[0-9a-f]{40}$ && "$CANDIDATE_RUN_ID" =~ ^[0-9]+$ && "$CANDIDATE_RUN_ATTEMPT" =~ ^[0-9]+$ ]] || fail "invalid promotion identity"
 [[ "$MODE" == candidate || "$MODE" == fixture || "$MODE" == public ]] || usage
+[[ "$PROFILE" == production || "$PROFILE" == single-node ]] || fail "invalid profile"
 
 if [[ "$MODE" == fixture ]]; then
   [[ -n "$CANDIDATE_RECEIPT_DIR" && -n "$RELEASE_ASSETS_DIR" ]] || usage
