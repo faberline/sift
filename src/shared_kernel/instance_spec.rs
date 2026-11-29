@@ -33,8 +33,6 @@ pub(crate) struct InstanceSettings {
     pub retention_days: u32,
     pub metrics: InstanceMetrics,
     pub tokens_secret: Option<String>,
-    // Read by the render of #402. Until then it is parsed only.
-    #[allow(dead_code)] // read by the render of #402
     pub tokens_secret_provider_class: Option<String>,
     pub image_pull_secrets: Vec<String>,
     pub backup: Option<InstanceBackup>,
@@ -103,7 +101,6 @@ pub(crate) struct InstanceBackup {
     pub destination: String,
     pub retention_secs: Option<u64>,
     pub admin_token_secret: Option<String>,
-    #[allow(dead_code)] // read by the render of #402
     pub admin_token_secret_provider_class: Option<String>,
 }
 #[derive(Clone, Debug)]

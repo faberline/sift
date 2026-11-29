@@ -9,7 +9,7 @@ use crate::operations::infrastructure::k8s::agent_workloads::{
     projected_client_token_mount, projected_client_token_volume,
 };
 use crate::operations::infrastructure::k8s::role_workloads::{
-    container_security_context, role_selector_labels,
+    container_security_context, csi_secret_volume, role_selector_labels,
 };
 use crate::shared_kernel::instance_spec::{
     InstanceAuth as AuthMode, InstanceBackup as BackupSpec, InstanceSettings as SiftSpec,
@@ -50,6 +50,21 @@ pub(super) fn backup_cron_job_plan(
         ]);
         volumes.push(projected_client_token_volume());
         mounts.push(projected_client_token_mount());
+    } else if let Some(class) = &backup.admin_token_secret_provider_class {
+        volumes.push(csi_secret_volume(
+            "backup-token",
+            &spec.secrets_csi_driver,
+            class,
+        ));
+        mounts.push(json!({
+            "name": "backup-token",
+            "mountPath": "/var/run/secrets/sift/backup",
+            "readOnly": true
+        }));
+        env.push(json!({
+            "name": "SIFT_STATIC_TOKEN_FILE",
+            "value": "/var/run/secrets/sift/backup/token"
+        }));
     } else if let Some(secret) = &backup.admin_token_secret {
         env.push(json!({
             "name": "SIFT_BACKUP_TOKEN",

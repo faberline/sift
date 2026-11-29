@@ -2434,4 +2434,254 @@ fn secret_fields_render_the_same_secret_volumes_as_before() {
     }
 }
 
+fn tokens_csi_volume(driver: &str, class: &str) -> Value {
+    json!({
+        "name": "tokens",
+        "csi": {
+            "driver": driver,
+            "readOnly": true,
+            "volumeAttributes": {"secretProviderClass": class}
+        }
+    })
+}
+
+fn cron_pod_spec<'a>(objects: &'a [Value], name: &str) -> &'a Value {
+    &object(objects, "CronJob", name)["spec"]["jobTemplate"]["spec"]["template"]["spec"]
+}
+
+#[test]
+fn tokens_provider_class_renders_a_csi_volume_for_role_pods() {
+    let objects = sift_resource_with_spec(json!({
+        "auth": "required",
+        "tokensSecretProviderClass": "sift-tokens-spc"
+    }))
+    .render();
+    let env =
+        json!({"name": "SIFT_STATIC_TOKEN_FILE", "value": "/var/run/secrets/sift/admin-token"});
+    let mount = json!({"name": "tokens", "mountPath": "/var/run/secrets/sift", "readOnly": true});
+    let pod = pod_spec(&objects, "StatefulSet", "events-control");
+    assert_eq!(
+        *pod_volume(pod, "tokens").expect("tokens volume"),
+        tokens_csi_volume("secrets-store.csi.k8s.io", "sift-tokens-spc")
+    );
+    let container = &pod["containers"][0];
+    assert!(container["volumeMounts"]
+        .as_array()
+        .expect("mounts")
+        .contains(&mount));
+    assert!(container["env"].as_array().expect("env").contains(&env));
+    assert!(container["env"]
+        .as_array()
+        .expect("env")
+        .iter()
+        .all(|entry| entry["name"] != "SIFT_TOKEN"));
+
+    let objects = single_node_resource(
+        "required",
+        json!({"tokensSecretProviderClass": "sift-tokens-spc"}),
+    )
+    .render();
+    let pod = pod_spec(&objects, "StatefulSet", "events-all");
+    assert_eq!(
+        *pod_volume(pod, "tokens").expect("tokens volume"),
+        tokens_csi_volume("secrets-store.csi.k8s.io", "sift-tokens-spc")
+    );
+    let container = &pod["containers"][0];
+    assert!(container["volumeMounts"]
+        .as_array()
+        .expect("mounts")
+        .contains(&mount));
+    assert!(container["env"].as_array().expect("env").contains(&env));
+}
+
+#[test]
+fn tokens_provider_class_renders_a_csi_volume_for_the_agent_daemon_set() {
+    let objects = sift_resource_with_spec(json!({
+        "auth": "required",
+        "tokensSecretProviderClass": "sift-tokens-spc"
+    }))
+    .render();
+    let pod = pod_spec(&objects, "DaemonSet", "events-agent");
+    assert_eq!(
+        *pod_volume(pod, "tokens").expect("tokens volume"),
+        tokens_csi_volume("secrets-store.csi.k8s.io", "sift-tokens-spc")
+    );
+    let container = &pod["containers"][0];
+    assert!(container["volumeMounts"]
+        .as_array()
+        .expect("mounts")
+        .contains(
+            &json!({"name": "tokens", "mountPath": "/var/run/secrets/sift", "readOnly": true})
+        ));
+    let env = container["env"].as_array().expect("env");
+    assert!(env.contains(&json!({
+        "name": "SIFT_STATIC_TOKEN_FILE",
+        "value": "/var/run/secrets/sift/agent-token"
+    })));
+    assert!(env.iter().all(|entry| entry["name"] != "SIFT_TOKEN"));
+}
+
+#[test]
+fn backup_token_provider_class_renders_a_csi_volume_for_the_backup_cron_job() {
+    let objects = sift_resource_with_spec(json!({
+        "auth": "required",
+        "backup": {
+            "schedule": "*/5 * * * *",
+            "destination": "gs://sift-acceptance/backups",
+            "adminTokenSecretProviderClass": "sift-backup-spc"
+        }
+    }))
+    .render();
+    let pod = cron_pod_spec(&objects, "events-backup");
+    assert_eq!(
+        *pod_volume(pod, "backup-token").expect("backup-token volume"),
+        json!({
+            "name": "backup-token",
+            "csi": {
+                "driver": "secrets-store.csi.k8s.io",
+                "readOnly": true,
+                "volumeAttributes": {"secretProviderClass": "sift-backup-spc"}
+            }
+        })
+    );
+    let container = &pod["containers"][0];
+    assert!(container["volumeMounts"]
+        .as_array()
+        .expect("mounts")
+        .contains(&json!({
+            "name": "backup-token",
+            "mountPath": "/var/run/secrets/sift/backup",
+            "readOnly": true
+        })));
+    let env = container["env"].as_array().expect("env");
+    assert!(env.contains(&json!({
+        "name": "SIFT_STATIC_TOKEN_FILE",
+        "value": "/var/run/secrets/sift/backup/token"
+    })));
+    assert!(env.iter().all(|entry| entry["name"] != "SIFT_BACKUP_TOKEN"));
+}
+
+#[test]
+fn tokens_csi_driver_name_reaches_the_token_volumes() {
+    let objects = sift_resource_with_spec(json!({
+        "auth": "required",
+        "tokensSecretProviderClass": "sift-tokens-spc",
+        "secretsCsiDriver": "secrets-store-gke.csi.k8s.io",
+        "backup": {
+            "schedule": "*/5 * * * *",
+            "destination": "gs://sift-acceptance/backups",
+            "adminTokenSecretProviderClass": "sift-backup-spc"
+        }
+    }))
+    .render();
+    assert_eq!(
+        *pod_volume(
+            pod_spec(&objects, "StatefulSet", "events-control"),
+            "tokens"
+        )
+        .expect("tokens volume"),
+        tokens_csi_volume("secrets-store-gke.csi.k8s.io", "sift-tokens-spc")
+    );
+    assert_eq!(
+        *pod_volume(pod_spec(&objects, "DaemonSet", "events-agent"), "tokens")
+            .expect("agent tokens volume"),
+        tokens_csi_volume("secrets-store-gke.csi.k8s.io", "sift-tokens-spc")
+    );
+    let backup = pod_volume(cron_pod_spec(&objects, "events-backup"), "backup-token")
+        .expect("backup-token volume");
+    assert_eq!(backup["csi"]["driver"], "secrets-store-gke.csi.k8s.io");
+}
+
+#[test]
+fn provider_classes_leave_no_secret_key_ref_in_any_pod_template() {
+    let objects = sift_resource_with_spec(json!({
+        "auth": "required",
+        "tokensSecretProviderClass": "sift-tokens-spc",
+        "backup": {
+            "schedule": "*/5 * * * *",
+            "destination": "gs://sift-acceptance/backups",
+            "adminTokenSecretProviderClass": "sift-backup-spc"
+        }
+    }))
+    .render();
+    let mut seen = Vec::new();
+    for (name, spec) in pod_template_specs(&objects) {
+        seen.push(name.clone());
+        for container in spec["containers"]
+            .as_array()
+            .into_iter()
+            .chain(spec["initContainers"].as_array())
+            .flatten()
+        {
+            for env in container["env"].as_array().into_iter().flatten() {
+                assert_ne!(env["name"], "SIFT_TOKEN", "{name}");
+                assert_ne!(env["name"], "SIFT_BACKUP_TOKEN", "{name}");
+                assert!(env["valueFrom"]["secretKeyRef"].is_null(), "{name}: {env}");
+            }
+        }
+    }
+    for expected in [
+        "CronJob/events-backup",
+        "DaemonSet/events-agent",
+        "StatefulSet/events-control",
+    ] {
+        assert!(
+            seen.iter().any(|name| name == expected),
+            "{expected} in {seen:?}"
+        );
+    }
+}
+
+#[test]
+fn token_secret_fields_render_the_same_secret_env_as_before() {
+    let objects = sift_resource_with_spec(json!({
+        "auth": "required",
+        "tokensSecret": "sift-tokens",
+        "backup": {
+            "schedule": "*/5 * * * *",
+            "destination": "gs://sift-acceptance/backups",
+            "adminTokenSecret": "sift-backup-admin"
+        }
+    }))
+    .render();
+    let control = pod_spec(&objects, "StatefulSet", "events-control");
+    assert!(control["containers"][0]["env"]
+        .as_array()
+        .expect("env")
+        .contains(&json!({
+            "name": "SIFT_TOKEN",
+            "valueFrom": {"secretKeyRef": {"name": "sift-tokens", "key": "admin-token"}}
+        })));
+    assert_eq!(
+        *pod_volume(control, "tokens").expect("tokens volume"),
+        json!({"name": "tokens", "secret": {"secretName": "sift-tokens"}})
+    );
+    let agent = pod_spec(&objects, "DaemonSet", "events-agent");
+    assert!(agent["containers"][0]["env"]
+        .as_array()
+        .expect("env")
+        .contains(&json!({
+            "name": "SIFT_TOKEN",
+            "valueFrom": {"secretKeyRef": {"name": "sift-tokens", "key": "agent-token"}}
+        })));
+    let backup = cron_pod_spec(&objects, "events-backup");
+    assert!(backup["containers"][0]["env"]
+        .as_array()
+        .expect("env")
+        .contains(&json!({
+            "name": "SIFT_BACKUP_TOKEN",
+            "valueFrom": {"secretKeyRef": {"name": "sift-backup-admin", "key": "token"}}
+        })));
+    for (name, spec) in pod_template_specs(&objects) {
+        for volume in spec["volumes"].as_array().into_iter().flatten() {
+            assert!(volume.get("csi").is_none(), "{name}: {volume}");
+        }
+        for container in spec["containers"].as_array().into_iter().flatten() {
+            for env in container["env"].as_array().into_iter().flatten() {
+                assert_ne!(env["name"], "SIFT_STATIC_TOKEN_FILE", "{name}");
+            }
+        }
+    }
+}
+
 // HANDWRITE-END
