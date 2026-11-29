@@ -42,7 +42,7 @@ pub(super) struct BackupArgs {
     #[arg(
         long,
         env = "SIFT_STATIC_TOKEN_FILE",
-        requires = "url",
+        hide = true,
         conflicts_with_all = ["token", "token_file"]
     )]
     static_token_file: Option<PathBuf>,
@@ -77,15 +77,16 @@ fn resolve_static_token(
 }
 
 pub(super) async fn backup(args: BackupArgs) -> Result<()> {
-    let static_token = args.static_token_file.is_some();
-    let token = resolve_static_token(args.static_token_file.as_deref(), args.token.clone())?;
-    let token_file = if static_token {
-        None
-    } else {
-        args.token_file.clone()
-    };
     let result = match (args.url.as_deref(), args.data_dir.as_deref()) {
         (Some(url), None) => {
+            let static_token = args.static_token_file.is_some();
+            let token =
+                resolve_static_token(args.static_token_file.as_deref(), args.token.clone())?;
+            let token_file = if static_token {
+                None
+            } else {
+                args.token_file.clone()
+            };
             sift::operations::backup_live_journal_authenticated(
                 url,
                 token.as_deref(),
@@ -212,5 +213,27 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(parsed.args.static_token_file, Some(PathBuf::from("x")));
+    }
+
+    #[test]
+    fn static_token_file_does_not_require_url() {
+        let parsed = Wrapper::try_parse_from([
+            "backup",
+            "--data-dir",
+            "/tmp/d",
+            "--dest",
+            "file:///tmp/d",
+            "--static-token-file",
+            "x",
+        ]);
+        assert!(parsed.is_ok());
+    }
+
+    #[test]
+    fn static_token_file_is_hidden_from_help() {
+        let help = <Wrapper as clap::CommandFactory>::command()
+            .render_help()
+            .to_string();
+        assert!(!help.contains("static-token-file"));
     }
 }

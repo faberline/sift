@@ -42,7 +42,7 @@ pub(super) struct CollectArgs {
     #[arg(long, env = "SIFT_TOKEN_FILE", conflicts_with = "token")]
     token_file: Option<PathBuf>,
     /// Plain file with a static bearer token. The file is read once at start.
-    #[arg(long, env = "SIFT_STATIC_TOKEN_FILE", conflicts_with_all = ["token", "token_file"])]
+    #[arg(long, env = "SIFT_STATIC_TOKEN_FILE", hide = true, conflicts_with_all = ["token", "token_file"])]
     static_token_file: Option<PathBuf>,
     /// Required audience in a projected ServiceAccount token.
     #[arg(long, env = "SIFT_TOKEN_AUDIENCE", default_value = "sift.axiom.dev")]
@@ -339,6 +339,14 @@ mod tests {
             Wrapper::try_parse_from(["collect", "--source", "-", "--static-token-file", "x"])
                 .unwrap();
         assert_eq!(parsed.args.static_token_file, Some(PathBuf::from("x")));
+    }
+
+    #[test]
+    fn static_token_file_is_hidden_from_help() {
+        let help = <Wrapper as clap::CommandFactory>::command()
+            .render_help()
+            .to_string();
+        assert!(!help.contains("static-token-file"));
     }
 
     #[test]
