@@ -21,6 +21,8 @@ patch `0.2.1`, which would say that the change fixes an unreleased `0.2.0`.
 The candidate workflow still refuses a version that does not match
 `Cargo.toml`.
 
+The release of the fixes of the user reports (#458) uses version 0.3.0 with the single-node profile. The tag sift@0.3.0 does not exist, and the owner has not confirmed it.
+
 Proposal: the owner confirms before any tag
 
 ## Workflow design

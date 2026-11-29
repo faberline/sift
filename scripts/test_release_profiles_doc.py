@@ -39,6 +39,14 @@ class ReleaseProfilesDocTest(unittest.TestCase):
             self.read(PAGE),
         )
 
+    def test_status_names_the_next_release(self):
+        status = self.read("STATUS.md")
+        first = "\n".join(status.splitlines()[:6])
+        self.assertIn("Next release: 0.3.0, single-node profile", first)
+        self.assertIn("0.2.0, production profile (#83), is a separate release", first)
+        self.assertNotIn("Target: 0.2.0", status)
+        self.assertIn("This rate is not yet validated.", status)
+
     def test_workflows_name_single_node_only_in_the_profile_parts(self):
         description = (
             "        description: Release profile. production keeps every current gate;"
