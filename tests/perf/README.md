@@ -62,6 +62,7 @@ The baseline is `baseline/metric.json`. It holds the six measured keys:
 
 The metric baseline is the median of 18 CI runs on a fast or slow
 `ubuntu-24.04` runner. CI uses `60` and `160` for the metric check.
+CI runs the metric workload 3 times, takes the median of each compared key with `median_result.py`, and checks that median with the same thresholds. One slow query in one run does not fail the check; a slowdown in all runs does.
 The log baseline is the median of 18 CI runs; CI uses `60` and `150` and ignores `query_p99_ms` for the log check, because that key varies from 78 to 272 ms between runs.
 
 Exit codes: 0 pass (prints `perf ok`), 1 regression (one line per key on
