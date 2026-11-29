@@ -470,6 +470,10 @@ def check_no_paid_resource(label: str, text: str) -> None:
     for registry in re.findall(r"^\s*registry:\s*(\S+)\s*$", text, re.M):
         if registry != "ghcr.io":
             fail(f"{label}: the candidate workflow may log in to ghcr.io only, found {registry!r}")
+    logins = len(re.findall(r"uses:\s*docker/login-action@", text))
+    ghcr_logins = len(re.findall(r"^\s*registry:\s*ghcr\.io\s*$", text, re.M))
+    if logins != ghcr_logins:
+        fail(f"{label}: every docker/login-action step must name registry ghcr.io ({logins} logins, {ghcr_logins} with ghcr.io)")
 
 
 def check_candidate(app: App, text: str) -> None:
@@ -938,6 +942,7 @@ def candidate_controls(app: App, text: str) -> List[Tuple[str, Callable[[], str]
         (f"{label}: GKE text added", lambda: insert_after_first_run_block(text, "echo gke", label)),
         (f"{label}: cloud credential variable added", lambda: insert_after_first_run_block(text, "echo $GOOGLE_APPLICATION_CREDENTIALS", label)),
         (f"{label}: registry changed", lambda: replace_all(text, "registry: ghcr.io", "registry: us-docker.pkg.dev", label)),
+        (f"{label}: login registry dropped", lambda: replace_all(text, "          registry: ghcr.io\n", "", label)),
     ]
 
 
