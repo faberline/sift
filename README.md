@@ -480,7 +480,7 @@ below is an explicit Cargo test target under `tests`.
 
 ## Supporting documents
 
-- [Roadmap](ROADMAP.md) defines the 0.2.0 delivery phases.
+- [Roadmap](ROADMAP.md) defines the 0.3.0 single-node release and the 0.2.0 production delivery phases.
 - [Status](STATUS.md) records current evidence and pending gates.
 - [Production contract](docs/production-v1.md) defines load, recovery, and cutover gates.
 - [High availability operations](docs/operations/ha.md) explains role deployment, peer TLS, backup, and recovery limits.

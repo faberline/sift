@@ -1,6 +1,7 @@
 # Sift status
 
-Target: 0.2.0. Production acceptance is pending.
+Next release: 0.3.0, single-node profile (docs/single-node-v1.md). It is not published. Its acceptance run has not been approved.
+Release 0.2.0, production profile (#83), is a separate release. Production acceptance is pending.
 The rated target is 10,000 items per second. This rate is not yet validated.
 
 | Phase | Local implementation | Acceptance state |

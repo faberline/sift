@@ -1,6 +1,6 @@
 # Sift roadmap
 
-The next release target is 0.2.0. It serves our applications on Standard GKE.
+The next release is 0.3.0, single-node profile. The production release 0.2.0 serves our applications on Standard GKE and stays pending.
 It includes logs, metrics, traces, error groups, and alerts in one Sift binary.
 The rated target is 10,000 items per second. This is a target until P4 passes.
 
