@@ -165,7 +165,9 @@ fn role_env(cx: &RenderCtx<'_>, spec: &SiftSpec, role: &str) -> Vec<Value> {
             );
         }
         if matches!(spec.auth, AuthMode::Required) {
-            if let Some(secret) = &spec.tokens_secret {
+            if spec.tokens_secret_provider_class.is_some() {
+                env.push(json!({"name":"SIFT_STATIC_TOKEN_FILE","value":"/var/run/secrets/sift/admin-token"}));
+            } else if let Some(secret) = &spec.tokens_secret {
                 env.push(json!({"name":"SIFT_TOKEN","valueFrom":{"secretKeyRef":{"name":secret,"key":"admin-token"}}}));
             }
         }
@@ -186,7 +188,7 @@ fn role_env(cx: &RenderCtx<'_>, spec: &SiftSpec, role: &str) -> Vec<Value> {
 }
 
 /// A pod volume read from a Secrets Store CSI `SecretProviderClass`.
-fn csi_secret_volume(name: &str, driver: &str, class: &str) -> Value {
+pub(super) fn csi_secret_volume(name: &str, driver: &str, class: &str) -> Value {
     json!({"name": name, "csi": {"driver": driver, "readOnly": true, "volumeAttributes": {"secretProviderClass": class}}})
 }
 
@@ -223,7 +225,12 @@ fn role_support_volumes(spec: &SiftSpec, role: &str) -> (Vec<Value>, Vec<Value>)
         }));
     }
     if matches!(spec.auth, AuthMode::Required) {
-        if let Some(secret) = &spec.tokens_secret {
+        if let Some(class) = &spec.tokens_secret_provider_class {
+            volumes.push(csi_secret_volume("tokens", &spec.secrets_csi_driver, class));
+            mounts.push(json!({
+                "name":"tokens", "mountPath":"/var/run/secrets/sift", "readOnly":true
+            }));
+        } else if let Some(secret) = &spec.tokens_secret {
             volumes.push(json!({"name":"tokens", "secret":{"secretName":secret}}));
             mounts.push(json!({
                 "name":"tokens", "mountPath":"/var/run/secrets/sift", "readOnly":true

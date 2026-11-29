@@ -6,7 +6,8 @@ use service_k8s::render::{self, RenderCtx};
 
 use crate::operations::domain::instance_names::{AGENT_COMPONENT, HTTP_PORT};
 use crate::operations::infrastructure::k8s::role_workloads::{
-    init_image, role_extra_labels, role_name, role_selector_labels, tolerations_json,
+    csi_secret_volume, init_image, role_extra_labels, role_name, role_selector_labels,
+    tolerations_json,
 };
 use crate::shared_kernel::instance_spec::{InstanceAuth as AuthMode, InstanceSettings as SiftSpec};
 
@@ -28,7 +29,12 @@ pub(super) fn agent_daemon_set_plan(cx: &RenderCtx<'_>, spec: &SiftSpec) -> rend
         json!({"name":"NODE_NAME", "valueFrom":{"fieldRef":{"fieldPath":"spec.nodeName"}}}),
     ];
     if matches!(spec.auth, AuthMode::Required) {
-        if let Some(secret) = &spec.tokens_secret {
+        if spec.tokens_secret_provider_class.is_some() {
+            env.push(json!({
+                "name":"SIFT_STATIC_TOKEN_FILE",
+                "value":"/var/run/secrets/sift/agent-token"
+            }));
+        } else if let Some(secret) = &spec.tokens_secret {
             env.push(json!({
                 "name":"SIFT_TOKEN",
                 "valueFrom":{"secretKeyRef":{"name":secret,"key":"agent-token"}}
@@ -49,6 +55,14 @@ pub(super) fn agent_daemon_set_plan(cx: &RenderCtx<'_>, spec: &SiftSpec) -> rend
         json!({"name":"pod-logs","hostPath":{"path":"/var/log/pods","type":"Directory"}}),
         json!({"name":"data","hostPath":{"path":format!("/var/lib/sift/agents/{}/{}",cx.ns(),cx.name()),"type":"DirectoryOrCreate"}}),
     ];
+    if matches!(spec.auth, AuthMode::Required) {
+        if let Some(class) = &spec.tokens_secret_provider_class {
+            agent_volumes.push(csi_secret_volume("tokens", &spec.secrets_csi_driver, class));
+            agent_mounts.push(json!({
+                "name":"tokens", "mountPath":"/var/run/secrets/sift", "readOnly":true
+            }));
+        }
+    }
     if matches!(spec.auth, AuthMode::Kubernetes) {
         agent_mounts.push(json!({
             "name":"sift-client-token",
