@@ -350,6 +350,19 @@ mod tests {
     }
 
     #[test]
+    fn static_token_file_reads_env_name() {
+        let command = <Wrapper as clap::CommandFactory>::command();
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "static_token_file")
+            .expect("static_token_file argument");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new("SIFT_STATIC_TOKEN_FILE"))
+        );
+    }
+
+    #[test]
     fn pod_label_needs_follow() {
         let without_follow =
             Wrapper::try_parse_from(["collect", "--cri-root", "/tmp", "--pod-label", "a=b"]);

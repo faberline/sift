@@ -236,4 +236,17 @@ mod tests {
             .to_string();
         assert!(!help.contains("static-token-file"));
     }
+
+    #[test]
+    fn static_token_file_reads_env_name() {
+        let command = <Wrapper as clap::CommandFactory>::command();
+        let arg = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "static_token_file")
+            .expect("static_token_file argument");
+        assert_eq!(
+            arg.get_env(),
+            Some(std::ffi::OsStr::new("SIFT_STATIC_TOKEN_FILE"))
+        );
+    }
 }
