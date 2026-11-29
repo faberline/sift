@@ -57,7 +57,9 @@ pub(super) fn backup_cron_job_plan(
             class,
         ));
         mounts.push(json!({
-            "name":"backup-token", "mountPath":"/var/run/secrets/sift/backup", "readOnly":true
+            "name": "backup-token",
+            "mountPath": "/var/run/secrets/sift/backup",
+            "readOnly": true
         }));
         env.push(json!({
             "name": "SIFT_STATIC_TOKEN_FILE",
