@@ -56,9 +56,9 @@ class ReleaseProfilesDocTest(unittest.TestCase):
             ".github/workflows/sift-release.yml": [
                 description,
                 "          - single-node\n",
-                "      - name: Stop the single-node profile until its receipt step is wired\n",
+                "      - name: Check the single-node acceptance receipt shape\n",
                 "        if: ${{ inputs.profile == 'single-node' }}\n",
-                '          echo "single-node receipt step not yet wired" >&2\n',
+                '          python3 scripts/release/verify-single-node-receipt.py --receipt "${{ steps.gke_receipt.outputs.receipt }}" --commit "$GITHUB_SHA"\n',
             ],
             ".github/workflows/sift-release-candidate.yml": [
                 description,
