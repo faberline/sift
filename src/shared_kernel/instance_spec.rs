@@ -11,6 +11,21 @@ pub(crate) struct InstanceSpec {
     pub settings: InstanceSettings,
 }
 
+impl InstanceSpec {
+    /// The namespace of the log and metrics agent, when it differs from the
+    /// instance namespace. `None` means the agent runs in the instance namespace.
+    pub(crate) fn agent_namespace(&self) -> Option<&str> {
+        if !self.settings.logs.agent_enabled {
+            return None;
+        }
+        let namespace = self.settings.logs.agent_namespace.as_deref()?;
+        if namespace.is_empty() || namespace == self.namespace {
+            return None;
+        }
+        Some(namespace)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct InstanceSettings {
     pub image: String,
@@ -76,6 +91,8 @@ pub(crate) enum InstanceTopology {
 pub(crate) struct InstanceLogs {
     pub namespaces: Vec<String>,
     pub pod_label: Option<String>,
+    /// `None` runs the agent in the instance namespace.
+    pub agent_namespace: Option<String>,
     /// `false` renders no log agent and no metrics agent.
     pub agent_enabled: bool,
 }
@@ -85,6 +102,7 @@ impl Default for InstanceLogs {
         Self {
             namespaces: Vec::new(),
             pod_label: None,
+            agent_namespace: None,
             agent_enabled: true,
         }
     }

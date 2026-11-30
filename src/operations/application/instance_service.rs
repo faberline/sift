@@ -328,6 +328,58 @@ impl InstanceService {
             .collect()
     }
 
+    /// The agent objects that live in `spec.logs.agentNamespace`. Empty when
+    /// the field is unset, equals the instance namespace or the agent is disabled.
+    pub(crate) fn other_namespace_children(
+        &self,
+        instance: &InstanceSpec,
+    ) -> Vec<service_k8s::service::OtherNamespaceChild> {
+        let Some(namespace) = instance.agent_namespace() else {
+            return Vec::new();
+        };
+        let name = instance.name.as_str();
+        let mut objects: Vec<(&'static str, &'static str, String)> =
+            vec![("apps/v1", "DaemonSet", format!("{name}-agent"))];
+        if instance.settings.topology == InstanceTopology::Ha {
+            objects.push(("apps/v1", "DaemonSet", format!("{name}-agent-metrics")));
+        }
+        objects.extend([
+            ("v1", "ServiceAccount", format!("{name}-agent")),
+            (
+                "rbac.authorization.k8s.io/v1",
+                "Role",
+                format!("{name}-agent-pods"),
+            ),
+            (
+                "rbac.authorization.k8s.io/v1",
+                "RoleBinding",
+                format!("{name}-agent-pods"),
+            ),
+            (
+                "networking.k8s.io/v1",
+                "NetworkPolicy",
+                format!("{name}-agent-network"),
+            ),
+        ]);
+        let labels = BTreeMap::from([
+            ("app.kubernetes.io/name".to_string(), APP.to_string()),
+            ("app.kubernetes.io/instance".to_string(), name.to_string()),
+        ]);
+        objects
+            .into_iter()
+            .map(|(api_version, kind, object_name)| {
+                service_k8s::service::OtherNamespaceChild::new(
+                    api_version,
+                    kind,
+                    namespace,
+                    object_name,
+                    true,
+                )
+                .with_expected_labels(labels.clone())
+            })
+            .collect()
+    }
+
     // With the precreated mode the operator lists no cluster-scoped child. A
     // Sift object that the operator made before the mode was switched on keeps
     // its old cluster-children finalizer and its old binding; the admin removes both.

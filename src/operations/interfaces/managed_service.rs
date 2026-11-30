@@ -48,6 +48,9 @@ impl ManagedService for Sift {
     fn cluster_scoped_children(&self) -> Vec<service_k8s::service::ClusterScopedChild> {
         InstanceService::default().cluster_scoped_children(&self.into())
     }
+    fn other_namespace_children(&self) -> Vec<service_k8s::service::OtherNamespaceChild> {
+        InstanceService::default().other_namespace_children(&self.into())
+    }
 }
 
 #[cfg(test)]
@@ -55,6 +58,7 @@ mod tests {
     use crate::operations::application::instance_service::{
         precreated_auth_delegator_from, InstanceService,
     };
+    use crate::operations::domain::instance_names::APP;
     use crate::operations::interfaces::crd::sift_spec::Sift;
     use crate::shared_kernel::instance_spec::InstanceSpec;
     use serde_json::json;
@@ -201,5 +205,110 @@ mod tests {
         assert_eq!(observed[0].reason, "PrecreatedBindingMissing");
         assert_eq!(observed[0].message, "m");
         assert_eq!(observed[0].last_transition_time, "2026-01-01T00:00:00Z");
+    }
+
+    fn instance_with(logs: serde_json::Value, topology: Option<&str>) -> InstanceSpec {
+        let mut spec = json!({
+            "image": "example.invalid/sift:test",
+            "peerTlsSecret": "sift-peer-tls",
+            "auth": "kubernetes",
+            "logs": logs
+        });
+        if let Some(topology) = topology {
+            spec["topology"] = json!(topology);
+        }
+        let sift: Sift = serde_json::from_value(json!({
+            "apiVersion": "sift.axiom.dev/v1alpha1",
+            "kind": "Sift",
+            "metadata": {
+                "name": "events",
+                "namespace": "observability",
+                "uid": "sift-owner-uid",
+                "generation": 7
+            },
+            "spec": spec
+        }))
+        .expect("decode Sift resource");
+        InstanceSpec::from(&sift)
+    }
+
+    #[test]
+    fn other_namespace_children_are_empty_by_default() {
+        let spec = instance();
+
+        assert!(InstanceService::default()
+            .other_namespace_children(&spec)
+            .is_empty());
+    }
+
+    #[test]
+    fn other_namespace_children_name_the_agent_objects() {
+        let spec = instance_with(json!({"agentNamespace": "sift-agents"}), Some("ha"));
+
+        let children = InstanceService::default().other_namespace_children(&spec);
+
+        let names: Vec<(&str, &str)> = children.iter().map(|c| (c.kind(), c.name())).collect();
+        assert_eq!(
+            names,
+            [
+                ("DaemonSet", "events-agent"),
+                ("DaemonSet", "events-agent-metrics"),
+                ("ServiceAccount", "events-agent"),
+                ("Role", "events-agent-pods"),
+                ("RoleBinding", "events-agent-pods"),
+                ("NetworkPolicy", "events-agent-network"),
+            ]
+        );
+        for child in &children {
+            assert_eq!(child.namespace(), "sift-agents");
+            assert!(child.desired());
+            assert_eq!(
+                child
+                    .expected_labels()
+                    .get("app.kubernetes.io/name")
+                    .map(String::as_str),
+                Some(APP)
+            );
+            assert_eq!(
+                child
+                    .expected_labels()
+                    .get("app.kubernetes.io/instance")
+                    .map(String::as_str),
+                Some("events")
+            );
+        }
+    }
+
+    #[test]
+    fn other_namespace_children_skip_metrics_daemon_set_on_single_node() {
+        let spec = instance_with(json!({"agentNamespace": "sift-agents"}), Some("singleNode"));
+
+        let children = InstanceService::default().other_namespace_children(&spec);
+
+        assert_eq!(children.len(), 5);
+        assert!(!children
+            .iter()
+            .any(|child| child.name() == "events-agent-metrics"));
+    }
+
+    #[test]
+    fn other_namespace_children_are_empty_when_agent_disabled() {
+        let spec = instance_with(
+            json!({"agentNamespace": "sift-agents", "agent": "disabled"}),
+            Some("ha"),
+        );
+
+        assert!(InstanceService::default()
+            .other_namespace_children(&spec)
+            .is_empty());
+    }
+
+    #[test]
+    fn other_namespace_children_are_empty_when_namespace_equals_instance_namespace() {
+        let spec = instance_with(json!({"agentNamespace": "observability"}), Some("ha"));
+
+        assert!(InstanceService::default()
+            .other_namespace_children(&spec)
+            .is_empty());
     }
 }
