@@ -48,6 +48,9 @@ impl ManagedService for Sift {
     fn cluster_scoped_children(&self) -> Vec<service_k8s::service::ClusterScopedChild> {
         InstanceService::default().cluster_scoped_children(&self.into())
     }
+    fn other_namespace_children(&self) -> Vec<service_k8s::service::OtherNamespaceChild> {
+        InstanceService::default().other_namespace_children(&self.into())
+    }
 }
 
 #[cfg(test)]
@@ -160,6 +163,99 @@ mod tests {
         let facts = InstanceService::default().conditions(&instance(), &serde_json::Value::Null);
 
         assert!(facts.is_empty(), "default mode writes no condition");
+    }
+
+    /// A Sift `events` in `observability` with the given logs and topology.
+    fn agent_sift(logs: serde_json::Value, topology: &str) -> Sift {
+        serde_json::from_value(json!({
+            "apiVersion": "sift.axiom.dev/v1alpha1",
+            "kind": "Sift",
+            "metadata": {
+                "name": "events",
+                "namespace": "observability",
+                "uid": "sift-owner-uid",
+                "generation": 7
+            },
+            "spec": {
+                "image": "example.invalid/sift:test",
+                "peerTlsSecret": "sift-peer-tls",
+                "topology": topology,
+                "logs": logs
+            }
+        }))
+        .expect("decode Sift resource")
+    }
+
+    #[test]
+    fn other_namespace_children_are_empty_by_default() {
+        let sift = agent_sift(json!({}), "ha");
+
+        assert!(sift.other_namespace_children().is_empty());
+    }
+
+    #[test]
+    fn other_namespace_children_name_the_agent_objects() {
+        let sift = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha");
+
+        let children = sift.other_namespace_children();
+        let pairs: Vec<(&str, &str)> = children
+            .iter()
+            .map(|child| (child.kind(), child.name()))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                ("DaemonSet", "events-agent"),
+                ("DaemonSet", "events-agent-metrics"),
+                ("ServiceAccount", "events-agent"),
+                ("Role", "events-agent-pods"),
+                ("RoleBinding", "events-agent-pods"),
+                ("NetworkPolicy", "events-agent-network"),
+            ]
+        );
+        let labels = std::collections::BTreeMap::from([
+            (
+                "app.kubernetes.io/name".to_string(),
+                crate::operations::domain::instance_names::APP.to_string(),
+            ),
+            (
+                "app.kubernetes.io/instance".to_string(),
+                "events".to_string(),
+            ),
+        ]);
+        for child in &children {
+            assert_eq!(child.namespace(), "sift-agents");
+            assert!(child.desired());
+            assert_eq!(child.expected_labels(), &labels);
+        }
+    }
+
+    #[test]
+    fn other_namespace_children_skip_metrics_daemon_set_on_single_node() {
+        let sift = agent_sift(json!({"agentNamespace": "sift-agents"}), "singleNode");
+
+        let children = sift.other_namespace_children();
+        assert_eq!(children.len(), 5);
+        assert!(!children
+            .iter()
+            .any(|child| child.name() == "events-agent-metrics"));
+    }
+
+    #[test]
+    fn other_namespace_children_are_empty_when_agent_disabled() {
+        let sift = agent_sift(
+            json!({"agentNamespace": "sift-agents", "agent": "disabled"}),
+            "ha",
+        );
+
+        assert!(sift.other_namespace_children().is_empty());
+    }
+
+    #[test]
+    fn other_namespace_children_are_empty_when_namespace_equals_instance_namespace() {
+        let sift = agent_sift(json!({"agentNamespace": "observability"}), "ha");
+
+        assert!(sift.other_namespace_children().is_empty());
     }
 
     #[test]

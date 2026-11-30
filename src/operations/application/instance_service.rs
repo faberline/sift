@@ -363,4 +363,54 @@ impl InstanceService {
             ),
         ]))]
     }
+
+    /// The agent objects that live in the agent namespace. The operator owns
+    /// them through these declarations; no render change happens here.
+    pub(crate) fn other_namespace_children(
+        &self,
+        instance: &InstanceSpec,
+    ) -> Vec<service_k8s::service::OtherNamespaceChild> {
+        let Some(agent_namespace) = instance.agent_namespace() else {
+            return Vec::new();
+        };
+        let name = instance.name.clone();
+        let mut objects = vec![("apps/v1", "DaemonSet", format!("{name}-agent"))];
+        if instance.settings.topology == InstanceTopology::Ha {
+            objects.push(("apps/v1", "DaemonSet", format!("{name}-agent-metrics")));
+        }
+        objects.extend([
+            ("v1", "ServiceAccount", format!("{name}-agent")),
+            (
+                "rbac.authorization.k8s.io/v1",
+                "Role",
+                format!("{name}-agent-pods"),
+            ),
+            (
+                "rbac.authorization.k8s.io/v1",
+                "RoleBinding",
+                format!("{name}-agent-pods"),
+            ),
+            (
+                "networking.k8s.io/v1",
+                "NetworkPolicy",
+                format!("{name}-agent-network"),
+            ),
+        ]);
+        objects
+            .into_iter()
+            .map(|(api_version, kind, object_name)| {
+                service_k8s::service::OtherNamespaceChild::new(
+                    api_version,
+                    kind,
+                    agent_namespace,
+                    object_name,
+                    true,
+                )
+                .with_expected_labels(BTreeMap::from([
+                    ("app.kubernetes.io/name".to_string(), APP.to_string()),
+                    ("app.kubernetes.io/instance".to_string(), name.clone()),
+                ]))
+            })
+            .collect()
+    }
 }

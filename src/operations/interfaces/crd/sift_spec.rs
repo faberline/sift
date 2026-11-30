@@ -131,6 +131,8 @@ pub struct LogsSpec {
     pub namespaces: Vec<String>,
     /// Collect logs only from Pods that carry this label (`key=value`). Empty means every Pod of the listed namespaces.
     pub pod_label: Option<String>,
+    /// Namespace for the log and metrics agent. Empty means the namespace of the Sift instance. The namespace must allow the `privileged` Pod Security level.
+    pub agent_namespace: Option<String>,
     /// `enabled` runs the log and metrics agents. `disabled` runs no agent, for
     /// logs, metrics and traces that arrive by OTLP.
     pub agent: LogsAgent,
@@ -379,6 +381,17 @@ mod tests {
             spec.logs.pod_label,
             Some("sift.axiom.dev/logs=true".to_string())
         );
+    }
+
+    #[test]
+    fn logs_agent_namespace_default_is_none() {
+        assert!(spec_with("").unwrap().logs.agent_namespace.is_none());
+    }
+
+    #[test]
+    fn logs_agent_namespace_is_read() {
+        let spec = spec_with(r#""logs":{"agentNamespace":"sift-agents"}"#).unwrap();
+        assert_eq!(spec.logs.agent_namespace, Some("sift-agents".to_string()));
     }
 
     #[test]

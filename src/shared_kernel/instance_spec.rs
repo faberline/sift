@@ -76,6 +76,9 @@ pub(crate) enum InstanceTopology {
 pub(crate) struct InstanceLogs {
     pub namespaces: Vec<String>,
     pub pod_label: Option<String>,
+    /// Namespace of the agent objects, as the CR sets it. See
+    /// `InstanceSpec::agent_namespace` for when it takes effect.
+    pub agent_namespace: Option<String>,
     /// `false` renders no log agent and no metrics agent.
     pub agent_enabled: bool,
 }
@@ -85,8 +88,21 @@ impl Default for InstanceLogs {
         Self {
             namespaces: Vec::new(),
             pod_label: None,
+            agent_namespace: None,
             agent_enabled: true,
         }
+    }
+}
+
+impl InstanceSpec {
+    /// The namespace of the agent objects, when it is set and takes effect.
+    ///
+    /// It takes effect only when the agent is enabled, the namespace is not
+    /// empty and it differs from the instance namespace. Otherwise `None`.
+    pub(crate) fn agent_namespace(&self) -> Option<&str> {
+        let logs = &self.settings.logs;
+        let ns = logs.agent_namespace.as_deref()?;
+        (logs.agent_enabled && !ns.is_empty() && ns != self.namespace).then_some(ns)
     }
 }
 
