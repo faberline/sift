@@ -10,6 +10,8 @@ import run_local_load as driver  # noqa: E402
 import cost_guard, cost_model  # noqa: E402
 
 PHASES = ('install_one_namespace', 'load_30m', 'load_24h', 'faults', 'comparison', 'retention', 'deleted_pod_logs')
+FINAL_PROVISIONING = (re.compile(r'quota', re.I), re.compile(r'storageclass[^\n]*not found', re.I),
+                      re.compile(r'storage class[^\n]*not found', re.I))
 GUARD = Path(__file__).resolve().parents[2] / 'production' / 'cost_guard.py'
 GUARD_FILE = 'cost-guard.json'
 TTL_MINUTES = 310
@@ -725,10 +727,22 @@ def run_install_one_namespace(namespace):
     return install_one_namespace_result(namespace, *checked)
 
 
+def provisioning_failure_is_final(message):
+    """A final message is a quota or storage class fault. Every other message, for example
+    `no topology key found for node`, means that the disk driver (CSI) has not yet
+    registered the zone of a new node; the provisioner retries, so it is not final."""
+    return any(pattern.search(message) for pattern in FINAL_PROVISIONING)
+
+
+def final_provisioning_messages(lines):
+    return [line.strip() for line in lines if line.strip() and provisioning_failure_is_final(line)]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
     sub.add_parser('list')
+    sub.add_parser('provisioning-final')
     timeout = sub.add_parser('timeout')
     timeout.add_argument('phase')
     timeout.add_argument('--cost-inputs', required=True, type=Path)
@@ -779,6 +793,11 @@ def main(argv=None):
             return 0
         print(write_acceptance(args.evidence_dir, selected))
         return 0
+    if args.command == 'provisioning-final':
+        final = final_provisioning_messages(sys.stdin.read().splitlines())
+        for line in final:
+            print(line)
+        return 0 if final else 1
     if args.command == 'timeout':
         print(phase_timeout_seconds(read_hours(args.cost_inputs)[args.phase]))
         return 0

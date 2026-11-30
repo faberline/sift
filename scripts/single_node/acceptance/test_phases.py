@@ -1,5 +1,5 @@
 """Tests for the phases of the single-node acceptance. Standard library only."""
-import json, re, sys, tempfile, time, unittest
+import json, re, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'production'))
@@ -90,6 +90,39 @@ def no_sleep(seconds):
 
 
 class PhaseTests(unittest.TestCase):
+    def test_provisioning_quota_message_is_final(self):
+        message = ('failed to provision volume with StorageClass "dynamic-rwo": rpc error: '
+                   "code = ResourceExhausted desc = Quota 'SSD_TOTAL_GB' exceeded. "
+                   'Limit: 500.0 in region europe-west1.')
+        self.assertTrue(phases.provisioning_failure_is_final(message))
+
+    def test_provisioning_storage_class_not_found_is_final(self):
+        message = 'storageclass.storage.k8s.io "dynamic-rwo" not found'
+        self.assertTrue(phases.provisioning_failure_is_final(message))
+
+    def test_provisioning_no_topology_key_is_not_final(self):
+        message = ('failed to provision volume with StorageClass "dynamic-rwo": error generating '
+                   'accessibility requirements: no topology key found for node '
+                   'gke-faberline-test-pool-sift-server-0a1b2c3d-xyz1')
+        self.assertFalse(phases.provisioning_failure_is_final(message))
+
+    def test_final_messages_pick_only_final_lines(self):
+        lines = ['error generating accessibility requirements: no topology key found for node n1',
+                 '',
+                 "Quota 'SSD_TOTAL_GB' exceeded"]
+        self.assertEqual(phases.final_provisioning_messages(lines), ["Quota 'SSD_TOTAL_GB' exceeded"])
+
+    def test_provisioning_final_command_exit_codes(self):
+        command = [sys.executable, '-B', str(Path(phases.__file__)), 'provisioning-final']
+        not_final = subprocess.run(command, input='no topology key found for node n1\n',
+                                   capture_output=True, text=True)
+        self.assertEqual(not_final.returncode, 1)
+        self.assertEqual(not_final.stdout, '')
+        final = subprocess.run(command, input='no topology key found for node n1\nQuota exceeded\n',
+                               capture_output=True, text=True)
+        self.assertEqual(final.returncode, 0)
+        self.assertEqual(final.stdout, 'Quota exceeded\n')
+
     def test_retention_precedes_the_last_phase(self):
         self.assertEqual(phases.PHASES[-2], 'retention')
         self.assertEqual(phases.read_hours(INPUTS)['retention'], 0.25)
