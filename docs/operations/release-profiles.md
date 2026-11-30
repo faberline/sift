@@ -36,9 +36,9 @@ Proposal: the owner confirms before any tag
 - Receipt script per profile: `production` calls
   `scripts/release/make-gke-release-receipt.py`,
   `scripts/release/verify-production-receipt.py` and
-  `scripts/release/production_receipt.py`. `single-node` calls a new script,
-  proposed as `scripts/release/make-single-node-receipt.py`, which a later
-  issue writes.
+  `scripts/release/production_receipt.py`. `single-node` calls
+  `scripts/release/make-single-node-receipt.py` (see "Make the single-node
+  receipt" below).
 - The release notes and the image labels carry `profile=<value>`.
 - `scripts/release/verify-release-contract.py` pins the workflow inputs. The
   later issue changes that script and its tests in the same pull request as
@@ -48,6 +48,31 @@ Proposal: the owner confirms before any tag
   `single-node receipt step not yet wired` until `make-single-node-receipt.py`
   is wired (a later child of #325).
 - Status (#333): for the single-node profile the release notes carry profile=single-node and the sentence that no claim is made for the three-voter topology, and the candidate image has the label profile=single-node. The production output is unchanged.
+
+### Make the single-node receipt
+
+Run this from the repository root, after one `sift-single-node-acceptance` run has passed with all phases (a full acceptance, not a partial one):
+
+```sh
+python3 scripts/release/make-single-node-receipt.py \
+  --evidence-dir <EVIDENCE_DIR> \
+  --run-id <RUN_ID> \
+  --attempt <ATTEMPT> \
+  --commit <COMMIT> \
+  --run-commit <RUN_COMMIT> \
+  --output <OUTPUT>
+```
+
+| Input | Where the value is read |
+|-------|-------------------------|
+| `--evidence-dir` | The folder of the unpacked artifact `gke-test-evidence-<run id>-<attempt>` of the acceptance run. The job `deploy` of `sift-single-node-acceptance.yml` calls the reusable workflow `faberline/aw/.github/workflows/gke-test.yml`, and its step `Upload evidence` uploads the artifact. It is kept 14 days. Download it with `gh run download <run id> --name gke-test-evidence-<run id>-<attempt>`. It holds `setup.json`, `install_one_namespace.json`, `retention.json`, `deleted_pod_logs.json` and `acceptance.json`. The image digest comes from `setup.json`. The artifact `sift-gke-image-<attempt>` of the same run holds only the image files; it is not the evidence folder. |
+| `--run-id` | The run id of the acceptance run (the number in its URL `/actions/runs/<run id>`). A positive integer. |
+| `--attempt` | The attempt number of that run (`/attempts/<n>`; `1` for a first attempt). A positive integer. It must be the attempt whose evidence folder you use. |
+| `--commit` | The source commit that the release is made from: 40 lowercase hex characters, for example `git rev-parse HEAD` of the release commit. |
+| `--run-commit` | The commit that the acceptance run tested (`headSha` of the run, 40 lowercase hex characters). The script refuses when it differs from `--commit`. |
+| `--output` | The path of the receipt file to write, for example `single-node-receipt.json`. The script writes no file when it refuses. |
+
+The script only reads evidence files. It never reads a credential. It refuses a run with a failed or missing gate G1, G2 or G3, a partial run, a null or zero measurement, or a commit that differs from the commit of the run. The receipt has the schema `sift.single-node-receipt/v1`. The check `scripts/release/verify-single-node-receipt.py` reads it in `sift-release.yml`.
 
 This change is a later issue. The desk opens it after the owner confirms the
 version. This page edits no workflow.

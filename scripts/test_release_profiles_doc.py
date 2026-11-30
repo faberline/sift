@@ -165,6 +165,47 @@ class ReleaseProfilesDocTest(unittest.TestCase):
             self.read("docs/README.md"),
         )
 
+    def command_options(self, page):
+        start = page.find("### Make the single-node receipt")
+        self.assertNotEqual(start, -1, "missing sub-section")
+        end = page.find("| Input |", start)
+        self.assertNotEqual(end, -1, "missing input table")
+        section = page[start:end]
+        match = re.search(r"^```sh\n(.*?)^```$", section, re.M | re.S)
+        self.assertIsNotNone(match, "missing sh block")
+        block = match.group(1)
+        self.assertIn("python3 scripts/release/make-single-node-receipt.py", block)
+        return re.findall(r"(--[a-z-]+)", block)
+
+    def help_options(self):
+        result = subprocess.run(
+            ["python3", "-B", "scripts/release/make-single-node-receipt.py", "--help"],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return re.findall(r"^  (--[a-z-]+)", result.stdout, re.M)
+
+    def test_receipt_words_are_corrected(self):
+        page = self.read(PAGE)
+        self.assertNotIn("proposed", page)
+        self.assertNotIn("later issue writes", page)
+
+    def test_receipt_command_matches_the_script_help(self):
+        options = self.help_options()
+        self.assertEqual(len(options), 6)
+        page = self.read(PAGE)
+        self.assertEqual(self.command_options(page), options)
+        for option in options:
+            self.assertIn("| `" + option + "` |", page)
+
+    def test_receipt_command_check_fails_on_a_changed_command(self):
+        page = self.read(PAGE)
+        changed = page.replace("--run-commit", "--run-sha")
+        self.assertEqual(self.command_options(page), self.help_options())
+        self.assertNotEqual(self.command_options(changed), self.help_options())
+
 
 if __name__ == "__main__":
     unittest.main()
