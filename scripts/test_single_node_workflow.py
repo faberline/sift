@@ -109,6 +109,18 @@ class SingleNodeWorkflowTest(unittest.TestCase):
             script,
         )
 
+    def test_setup_stops_early_only_for_a_final_provisioning_message(self):
+        script = self.read("scripts/single_node/acceptance/run.sh")
+        self.assertIn("provisioning-final", script)
+        self.assertIn("last event", script)
+        self.assertIn("deadline=$((SECONDS + 900))", script)
+        self.assertIn("Pod sift-all-0 was not Ready in 900 s", script)
+        self.assertLess(
+            script.index("provisioning-final"),
+            script.index("Pod sift-all-0 was not Ready in 900 s"),
+        )
+        self.assertNotIn("-o name", script)
+
     def test_store_size_matches_cost_model(self):
         result = subprocess.run(
             [

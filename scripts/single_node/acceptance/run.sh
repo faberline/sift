@@ -26,21 +26,27 @@ kubectl -n "$NAMESPACE" delete pod -l app.kubernetes.io/instance=sift,app.kubern
 
 # 2. Wait for the Pod to be Ready. Fail fast when the store PVC does not bind.
 deadline=$((SECONDS + 900))
+last_event=""
 while true; do
   ready="$(kubectl -n "$NAMESPACE" get pod sift-all-0 \
     -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)"
   if [[ "$ready" == "True" ]]; then
     break
   fi
-  if [[ -n "$(kubectl -n "$NAMESPACE" get events \
+  events="$(kubectl -n "$NAMESPACE" get events \
     --field-selector involvedObject.name=data-sift-all-0,reason=ProvisioningFailed \
-    -o name 2>/dev/null)" ]]; then
-    kubectl -n "$NAMESPACE" describe pvc data-sift-all-0 || true
-    echo "the store PVC data-sift-all-0 (242Gi, class dynamic-rwo) did not bind: quota or storage class. Do not ask for a quota; report blocked with this figure." >&2
-    exit 1
+    -o jsonpath='{range .items[*]}{.message}{"\n"}{end}' 2>/dev/null || true)"
+  if [[ -n "$events" ]]; then
+    last_event="$(printf '%s\n' "$events" | tail -n 1)"
+    if final="$(printf '%s\n' "$events" | python3 -B "$here/phases.py" provisioning-final)"; then
+      kubectl -n "$NAMESPACE" describe pvc data-sift-all-0 || true
+      echo "the store PVC data-sift-all-0 (242Gi, class dynamic-rwo) did not bind: $final. Do not ask for a quota; report blocked with this figure." >&2
+      exit 1
+    fi
   fi
   if ((SECONDS >= deadline)); then
     kubectl -n "$NAMESPACE" describe pod sift-all-0 || true
+    [[ -z "$last_event" ]] || echo "last event (ProvisioningFailed): $last_event" >&2
     echo "Pod sift-all-0 was not Ready in 900 s" >&2
     exit 1
   fi
