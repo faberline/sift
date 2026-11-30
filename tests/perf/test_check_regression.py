@@ -447,6 +447,55 @@ class CheckRegression(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].rstrip().endswith(" 60"))
 
+    def test_metric_p99_outlier_fails_single_run(self):
+        # The failed run of #464: one slow query moved the p99 over the limit.
+        baseline = self._metric_baseline()
+        run = dict(baseline, query_p99_ms=1453.747)
+        messages = check_regression.check(run, baseline, 60, 160)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("query_p99_ms", messages[0])
+
+    def test_metric_median_absorbs_one_p99_outlier(self):
+        baseline = self._metric_baseline()
+        runs = [
+            dict(baseline, query_p99_ms=1453.747),
+            dict(baseline, query_p99_ms=480.0),
+            dict(baseline, query_p99_ms=495.0),
+        ]
+        median = median_result.median_result(runs)
+        self.assertEqual(median["query_p99_ms"], 495.0)
+        self.assertEqual(check_regression.check(median, baseline, 60, 160), [])
+
+    def test_metric_median_still_fails_real_regression(self):
+        baseline = self._metric_baseline()
+        runs = [
+            dict(baseline, query_p99_ms=1500.0),
+            dict(baseline, query_p99_ms=1600.0),
+            dict(baseline, query_p99_ms=1453.747),
+        ]
+        median = median_result.median_result(runs)
+        self.assertEqual(median["query_p99_ms"], 1500.0)
+        messages = check_regression.check(median, baseline, 60, 160)
+        self.assertEqual(len(messages), 1)
+        self.assertIn("query_p99_ms", messages[0])
+
+    def test_ci_metric_workload_uses_median_of_three(self):
+        ci = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
+        text = ci.read_text(encoding="utf-8")
+        self.assertIn("for i in 1 2 3; do", text)
+        self.assertIn(
+            'WORKLOAD_OUT="$RUNNER_TEMP/perf-metric-$i.json" bash tests/perf/metric_workload.sh',
+            text,
+        )
+        self.assertIn('median_result.py "$RUNNER_TEMP/perf-metric.json"', text)
+        self.assertIn("perf-metric-3.json", text)
+        self.assertIn("tests/perf/baseline/metric.json 60 160", text)
+        self.assertNotIn("WORKLOAD_OUT: ${{ runner.temp }}/perf-metric.json", text)
+
+    def _metric_baseline(self):
+        path = Path(__file__).parent / "baseline" / "metric.json"
+        return json.loads(path.read_text(encoding="utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main()

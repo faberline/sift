@@ -197,6 +197,8 @@ jobs:
           python3 -B scripts/test_single_node_doc.py -v
           python3 -B scripts/test_release_profiles_doc.py -v
           python3 -B scripts/test_log_and_metrics_labels_doc.py -v
+      - name: release contract self-test
+        run: python3 -B scripts/release/verify-release-contract.py --self-test
 
   test-coverage:
     name: "test: workspace, coverage"
@@ -264,18 +266,24 @@ jobs:
         run: python3 -B -m unittest test_check_regression test_trace_compare -v
       - name: build sift binary
         run: cargo build --locked -p sift --bin sift
-      - name: metric workload
+      - name: metric workload (3 runs)
         env:
           WORKLOAD_REQUESTS: '50'
           WORKLOAD_ITEMS: '1000'
           WORKLOAD_QUERIES: '21'
-          WORKLOAD_OUT: ${{ runner.temp }}/perf-metric.json
-        run: bash tests/perf/metric_workload.sh
+        run: |
+          for i in 1 2 3; do
+            WORKLOAD_OUT="$RUNNER_TEMP/perf-metric-$i.json" bash tests/perf/metric_workload.sh
+          done
+      - name: metric median
+        run: python3 -B tests/perf/median_result.py "$RUNNER_TEMP/perf-metric.json" "$RUNNER_TEMP"/perf-metric-1.json "$RUNNER_TEMP"/perf-metric-2.json "$RUNNER_TEMP"/perf-metric-3.json
       - name: upload result
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: perf-metric
-          path: ${{ runner.temp }}/perf-metric.json
+          path: |
+            ${{ runner.temp }}/perf-metric.json
+            ${{ runner.temp }}/perf-metric-?.json
           if-no-files-found: error
       - name: regression check
         run: python3 -B tests/perf/check_regression.py "$RUNNER_TEMP/perf-metric.json" tests/perf/baseline/metric.json 60 160

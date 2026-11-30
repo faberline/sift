@@ -51,6 +51,12 @@ the limit passes. Exit code 0 means pass, 1 means a regression, and 2 means
 bad input. The gate is loose on purpose: it catches large regressions. It
 does not measure small changes.
 
+The metric check uses the median of 3 CI runs, not one run. In the failed run
+of #464, one slow query set the p99 to 1453.747 ms against a limit of
+1274.819 ms, while p50 (419 ms) and p95 (434 ms) were normal. One stalled
+sample of 21 queries moves the p99, so one run is too noisy. The median keeps
+every key and every threshold; a real slowdown moves all 3 runs and still fails.
+
 ## How to update the baseline
 
 1. Open the CI run of `test-perf` and download the artifact `perf-metric`.

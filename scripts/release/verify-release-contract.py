@@ -55,6 +55,10 @@ HARNESS_STEP = "Run acceptance harness"
 PARK_STEP = "Park node pool (belt and suspenders)"
 FIXTURE_BANNER = "LOCAL FIXTURE ONLY"
 PROFILE_OPTIONS = ["production", "single-node"]
+PAID_RESOURCE_RE = re.compile(
+    r"google-github-actions/|gcloud|gke|google_|googleapis|gcr\.io|pkg\.dev|aws-actions/|azure/login",
+    re.I,
+)
 
 FIVE_TARGETS = (
     "aarch64-apple-darwin",
@@ -349,6 +353,13 @@ def unpin_first_action(text: str, label: str) -> str:
     return mutated
 
 
+def swap_first_action(text: str, name: str, label: str) -> str:
+    mutated, count = re.subn(r"uses: [^@\s]+@([0-9a-f]{40})", rf"uses: {name}@\1", text, count=1)
+    if count != 1:
+        fail(f"{label}: no pinned action to swap")
+    return mutated
+
+
 def insert_after_first_run_block(text: str, line: str, label: str) -> str:
     match = re.search(r"^(\s*)run: \|-?$", text, re.M)
     if not match:
@@ -452,8 +463,22 @@ def drop_matrix_row(app: App, text: str, label: str) -> str:
     return re.sub(pattern, "", text, count=1, flags=re.MULTILINE)
 
 
+def check_no_paid_resource(label: str, text: str) -> None:
+    hit = PAID_RESOURCE_RE.search(text)
+    if hit:
+        fail(f"{label}: the candidate workflow must start no paid resource, found {hit.group(0)!r}")
+    for registry in re.findall(r"^\s*registry:\s*(\S+)\s*$", text, re.M):
+        if registry != "ghcr.io":
+            fail(f"{label}: the candidate workflow may log in to ghcr.io only, found {registry!r}")
+    logins = len(re.findall(r"uses:\s*docker/login-action@", text))
+    ghcr_logins = len(re.findall(r"^\s*registry:\s*ghcr\.io\s*$", text, re.M))
+    if logins != ghcr_logins:
+        fail(f"{label}: every docker/login-action step must name registry ghcr.io ({logins} logins, {ghcr_logins} with ghcr.io)")
+
+
 def check_candidate(app: App, text: str) -> None:
     label = f"{app.name} candidate"
+    check_no_paid_resource(label, text)
     if workflow_triggers(text) != ["workflow_dispatch"]:
         fail(f"{label}: the only trigger must be workflow_dispatch, got {workflow_triggers(text)}")
     if workflow_inputs(text) != {"version", "commit", "profile"}:
@@ -917,6 +942,12 @@ def candidate_controls(app: App, text: str) -> List[Tuple[str, Callable[[], str]
         (f"{label}: profile input renamed", lambda: replace_once(text, "      profile:\n", "      release_profile:\n", label)),
         (f"{label}: profile validation dropped", lambda: replace_all(text, "invalid profile input", "profile is fine", label)),
         (f"{label}: profile image label dropped", lambda: replace_all(text, "${{ inputs.profile == 'single-node' && 'profile=single-node' || '' }}", "", label)),
+        (f"{label}: cloud login action added", lambda: swap_first_action(text, "google-github-actions/auth", label)),
+        (f"{label}: cloud CLI line added", lambda: insert_after_first_run_block(text, "gcloud container clusters list", label)),
+        (f"{label}: GKE text added", lambda: insert_after_first_run_block(text, "echo gke", label)),
+        (f"{label}: cloud credential variable added", lambda: insert_after_first_run_block(text, "echo $GOOGLE_APPLICATION_CREDENTIALS", label)),
+        (f"{label}: registry changed", lambda: replace_all(text, "registry: ghcr.io", "registry: us-docker.pkg.dev", label)),
+        (f"{label}: login registry dropped", lambda: replace_all(text, "          registry: ghcr.io\n", "", label)),
     ]
 
 
