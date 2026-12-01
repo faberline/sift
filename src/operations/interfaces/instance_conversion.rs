@@ -97,6 +97,7 @@ impl From<&Sift> for InstanceSpec {
                 logs: InstanceLogs {
                     namespaces: spec.logs.namespaces.clone(),
                     pod_label: spec.logs.pod_label.clone(),
+                    agent_namespace: spec.logs.agent_namespace.clone(),
                     agent_enabled: !matches!(spec.logs.agent, LogsAgent::Disabled),
                 },
                 retention_days: spec.retention_days,
@@ -241,6 +242,29 @@ mod tests {
         .unwrap();
         let plain = InstanceSpec::from(&Sift::new("events", plain)).settings;
         assert_eq!(plain.logs.pod_label, None);
+    }
+
+    #[test]
+    fn logs_agent_namespace_reaches_the_instance_settings() {
+        let spec: SiftSpec = serde_json::from_value(serde_json::json!({
+            "image": "example.invalid/sift:test",
+            "peerTlsSecret": "sift-peer-tls",
+            "logs": {"agentNamespace": "sift-agents"}
+        }))
+        .unwrap();
+        let settings = InstanceSpec::from(&Sift::new("events", spec)).settings;
+        assert_eq!(
+            settings.logs.agent_namespace,
+            Some("sift-agents".to_string())
+        );
+
+        let plain: SiftSpec = serde_json::from_value(serde_json::json!({
+            "image": "example.invalid/sift:test",
+            "peerTlsSecret": "sift-peer-tls"
+        }))
+        .unwrap();
+        let plain = InstanceSpec::from(&Sift::new("events", plain)).settings;
+        assert_eq!(plain.logs.agent_namespace, None);
     }
 
     #[test]
