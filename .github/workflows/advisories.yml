@@ -13,4 +13,4 @@ jobs:
     permissions:
       contents: read
       issues: write
-    uses: faberline/aw/.github/workflows/advisories.yml@4418dec403edb539db4385418c78e2ed607b5843
+    uses: faberline/aw/.github/workflows/advisories.yml@925eee5ec1ae48b61e6abb27a77c4f6c1e97e123
