@@ -9,7 +9,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ".github/workflows/sift-single-node-acceptance.yml"
 OVERLAY = "k8s/overlays/gke-single-node"
-AW_PIN = "4418dec403edb539db4385418c78e2ed607b5843"
+AW_PIN = "925eee5ec1ae48b61e6abb27a77c4f6c1e97e123"
 
 
 class SingleNodeWorkflowTest(unittest.TestCase):

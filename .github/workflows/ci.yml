@@ -223,7 +223,7 @@ jobs:
         run: cargo build --locked -p sift --bins
       - name: cargo llvm-cov
         run: cargo llvm-cov --workspace --locked --json --summary-only --output-path target/coverage.json
-      - uses: faberline/aw/.github/actions/coverage@4418dec403edb539db4385418c78e2ed607b5843 # S8
+      - uses: faberline/aw/.github/actions/coverage@925eee5ec1ae48b61e6abb27a77c4f6c1e97e123 # S8
         with:
           summary: target/coverage.json
 
@@ -371,7 +371,7 @@ jobs:
       - name: architecture check
         run: bash scripts/check-architecture.sh
       - name: install aw
-        run: cargo install --locked --git https://github.com/faberline/aw --rev 4418dec403edb539db4385418c78e2ed607b5843 aw
+        run: cargo install --locked --git https://github.com/faberline/aw --rev 925eee5ec1ae48b61e6abb27a77c4f6c1e97e123 aw
       - name: core-reuse check (S4)
         run: |
           git clone --quiet --filter=blob:none --no-checkout https://github.com/faberline/core "$RUNNER_TEMP/core"
