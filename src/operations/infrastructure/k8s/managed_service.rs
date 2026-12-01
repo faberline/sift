@@ -5,12 +5,15 @@ use serde_json::{json, Value};
 use service_k8s::render::{self, RenderCtx};
 
 use crate::operations::domain::instance_names::{
-    ALL_COMPONENT, API_VERSION, APP, AUTH_DELEGATION_COMPONENT, AUTH_DELEGATOR_ROLE,
-    BACKUP_COMPONENT, CONTROL_COMPONENT, GATEWAY_COMPONENT, KIND, QUERY_COMPONENT, STORE_COMPONENT,
+    AGENT_COMPONENT, ALL_COMPONENT, API_VERSION, APP, AUTH_DELEGATION_COMPONENT,
+    AUTH_DELEGATOR_ROLE, BACKUP_COMPONENT, CONTROL_COMPONENT, GATEWAY_COMPONENT, KIND,
+    QUERY_COMPONENT, STORE_COMPONENT,
 };
 use crate::operations::domain::instance_renderer::InstanceRenderer;
 use crate::operations::infrastructure::k8s::agent_workloads::{
-    agent_daemon_set_plan, agent_project_role_binding_plan, agent_project_role_plan,
+    agent_daemon_set_plan, agent_pods_role_binding_plan, agent_pods_role_plan,
+    agent_project_role_binding_plan, agent_project_role_plan, agent_service_account_name,
+    move_agent_to_namespace,
 };
 use crate::operations::infrastructure::k8s::api_endpoint_discovery::discover_kubernetes_api_endpoint;
 use crate::operations::infrastructure::k8s::backup_cron_job::backup_cron_job_plan;
@@ -52,6 +55,26 @@ fn auth_delegator_binding(
     binding
 }
 
+/// Adds the agent objects of the agent namespace: the agent ServiceAccount,
+/// the pods Role and its binding. Then moves the agent DaemonSets there.
+/// Called only when `agent_namespace()` is set, so the instance namespace
+/// keeps no hostPath or root workload.
+fn place_agent_in_namespace(children: &mut Vec<Value>, name: &str, agent_ns: &str) {
+    let agent_cx = RenderCtx::new(APP, "sift-operator", API_VERSION, KIND, name, agent_ns);
+    let mut plan = render::WorkloadPlan::new(&agent_cx);
+    plan.add_service_account(render::ServiceAccountPlan::new(
+        agent_service_account_name(&agent_cx),
+        AGENT_COMPONENT,
+    ));
+    plan.add_role(agent_pods_role_plan(&agent_cx));
+    plan.add_role_binding(agent_pods_role_binding_plan(&agent_cx));
+    children.extend(
+        plan.render()
+            .expect("Sift typed Kubernetes workload plan must be valid"),
+    );
+    move_agent_to_namespace(children, name, agent_ns);
+}
+
 /// The single-node instance: one all-role StatefulSet with one volume, its
 /// Service, the instance service account, the network policies and, only for
 /// a `gs://` archive, the Google APIs policy. No peer or role object. The log
@@ -74,8 +97,9 @@ fn render_single_node(
     }
     plan.add_service(single_node_service_plan(cx));
     plan.add_stateful_set(stateful_role_plan(cx, &instance.settings, ALL_COMPONENT));
+    let agent_ns = instance.agent_namespace();
     if instance.settings.logs.agent_enabled {
-        plan.add_daemon_set(agent_daemon_set_plan(cx, &instance.settings));
+        plan.add_daemon_set(agent_daemon_set_plan(cx, &instance.settings, agent_ns));
     }
     for policy in single_node_network_policy_plans(
         cx,
@@ -91,6 +115,9 @@ fn render_single_node(
     let mut children = plan
         .render()
         .expect("Sift typed Kubernetes workload plan must be valid");
+    if let Some(ans) = agent_ns {
+        place_agent_in_namespace(&mut children, &name, ans);
+    }
     apply_storage_class(&mut children, &instance.settings.storage.storage_class);
     apply_image_pull_secrets(&mut children, &instance.settings.image_pull_secrets);
     children
@@ -174,9 +201,10 @@ fn render_children(
     ));
 
     let agent_enabled = instance.settings.logs.agent_enabled;
+    let agent_ns = instance.agent_namespace();
     if agent_enabled {
-        plan.add_role(agent_project_role_plan(&cx));
-        plan.add_role_binding(agent_project_role_binding_plan(&cx));
+        plan.add_role(agent_project_role_plan(&cx, agent_ns));
+        plan.add_role_binding(agent_project_role_binding_plan(&cx, agent_ns));
     }
     if matches!(instance.settings.auth, AuthMode::Kubernetes) {
         plan.add_role(
@@ -243,7 +271,7 @@ fn render_children(
         plan.add_deployment(deployment_role_plan(&cx, &instance.settings, role));
     }
     if agent_enabled {
-        plan.add_daemon_set(agent_daemon_set_plan(&cx, &instance.settings));
+        plan.add_daemon_set(agent_daemon_set_plan(&cx, &instance.settings, agent_ns));
     }
     for policy in network_policy_plans(
         &cx,
@@ -264,6 +292,9 @@ fn render_children(
         .render()
         .expect("Sift typed Kubernetes workload plan must be valid");
     super::metrics_agent::append_metrics_agent(&mut children, &cx, &instance.settings);
+    if let Some(ans) = agent_ns {
+        place_agent_in_namespace(&mut children, &name, ans);
+    }
     apply_storage_class(&mut children, &instance.settings.storage.storage_class);
     apply_image_pull_secrets(&mut children, &instance.settings.image_pull_secrets);
     children

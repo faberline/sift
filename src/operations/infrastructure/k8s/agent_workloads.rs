@@ -21,11 +21,30 @@ fn log_namespaces(cx: &RenderCtx<'_>, spec: &SiftSpec) -> String {
     }
 }
 
-pub(super) fn agent_daemon_set_plan(cx: &RenderCtx<'_>, spec: &SiftSpec) -> render::DaemonSetPlan {
+/// The store URL of the agent. An agent in another namespace names the
+/// instance Service with its namespace; otherwise the short name is enough.
+fn agent_store_url(cx: &RenderCtx<'_>, agent_ns: Option<&str>) -> String {
+    match agent_ns {
+        Some(_) => format!("http://{}.{}:{HTTP_PORT}", cx.name(), cx.ns()),
+        None => format!("http://{}:{HTTP_PORT}", cx.name()),
+    }
+}
+
+/// The agent ServiceAccount. It is named after the instance and lives in the
+/// agent namespace when `agentNamespace` is set.
+pub(super) fn agent_service_account_name(cx: &RenderCtx<'_>) -> String {
+    format!("{}-agent", cx.name())
+}
+
+pub(super) fn agent_daemon_set_plan(
+    cx: &RenderCtx<'_>,
+    spec: &SiftSpec,
+    agent_ns: Option<&str>,
+) -> render::DaemonSetPlan {
     let name = role_name(cx, AGENT_COMPONENT);
     let mut env = vec![
         json!({"name":"SIFT_DATA_DIR", "value":"/var/lib/sift"}),
-        json!({"name":"SIFT_URL", "value":format!("http://{}:{HTTP_PORT}", cx.name())}),
+        json!({"name":"SIFT_URL", "value":agent_store_url(cx, agent_ns)}),
         json!({"name":"NODE_NAME", "valueFrom":{"fieldRef":{"fieldPath":"spec.nodeName"}}}),
     ];
     if matches!(spec.auth, AuthMode::Required) {
@@ -81,8 +100,12 @@ pub(super) fn agent_daemon_set_plan(cx: &RenderCtx<'_>, spec: &SiftSpec) -> rend
             }
         }));
     }
+    let pod_service_account = match agent_ns {
+        Some(_) => agent_service_account_name(cx),
+        None => cx.name().to_string(),
+    };
     let runtime = render::PodRuntimePolicy::restricted(
-        cx.name(),
+        pod_service_account.as_str(),
         serde_json::to_value(&spec.placement.node_selector).expect("node selector is JSON"),
     )
     .with_init_containers(vec![json!({
@@ -154,22 +177,69 @@ pub(super) fn agent_daemon_set_plan(cx: &RenderCtx<'_>, spec: &SiftSpec) -> rend
     )
 }
 
-pub(super) fn agent_project_role_plan(cx: &RenderCtx<'_>) -> render::RolePlan {
+/// The Role of the agent's `projects` access. It stays in the instance
+/// namespace, where the auth check runs. The `pods` rule moves to the pods
+/// Role when the agent has its own namespace.
+pub(super) fn agent_project_role_plan(
+    cx: &RenderCtx<'_>,
+    agent_ns: Option<&str>,
+) -> render::RolePlan {
     let name = format!("{}-agent-project", cx.name());
-    render::RolePlan::new(name, "auth")
-        .with_rule(
-            render::RbacRulePlan::new(
-                vec!["sift.axiom.dev".into()],
-                vec!["projects".into()],
-                vec!["get".into(), "create".into()],
-            )
-            .with_resource_names(vec![cx.name().into()]),
+    let role = render::RolePlan::new(name, "auth").with_rule(
+        render::RbacRulePlan::new(
+            vec!["sift.axiom.dev".into()],
+            vec!["projects".into()],
+            vec!["get".into(), "create".into()],
         )
-        .with_rule(render::RbacRulePlan::new(
+        .with_resource_names(vec![cx.name().into()]),
+    );
+    match agent_ns {
+        Some(_) => role,
+        None => role.with_rule(render::RbacRulePlan::new(
             vec!["".into()],
             vec!["pods".into()],
             vec!["get".into(), "list".into()],
-        ))
+        )),
+    }
+}
+
+/// The Role that lets the agent list Pods. It is rendered in the agent
+/// namespace, next to the agent ServiceAccount.
+pub(super) fn agent_pods_role_plan(agent_cx: &RenderCtx<'_>) -> render::RolePlan {
+    render::RolePlan::new(format!("{}-agent-pods", agent_cx.name()), "auth").with_rule(
+        render::RbacRulePlan::new(
+            vec!["".into()],
+            vec!["pods".into()],
+            vec!["get".into(), "list".into()],
+        ),
+    )
+}
+
+/// The binding of the pods Role to the agent ServiceAccount.
+pub(super) fn agent_pods_role_binding_plan(agent_cx: &RenderCtx<'_>) -> render::RoleBindingPlan {
+    let name = format!("{}-agent-pods", agent_cx.name());
+    render::RoleBindingPlan::new(name.clone(), "auth", name).with_service_account(
+        render::ServiceAccountSubjectPlan::new(agent_cx.ns(), agent_service_account_name(agent_cx)),
+    )
+}
+
+/// Moves the agent DaemonSets to the agent namespace and runs them as the
+/// agent ServiceAccount. The operator sets the owner labels of moved children.
+pub(super) fn move_agent_to_namespace(children: &mut [Value], name: &str, agent_ns: &str) {
+    let agent = format!("{name}-agent");
+    let metrics = format!("{name}-agent-metrics");
+    for child in children.iter_mut() {
+        if child["kind"] != "DaemonSet" {
+            continue;
+        }
+        if child["metadata"]["name"] != agent.as_str()
+            && child["metadata"]["name"] != metrics.as_str()
+        {
+            continue;
+        }
+        child["metadata"]["namespace"] = json!(agent_ns);
+        child["spec"]["template"]["spec"]["serviceAccountName"] = json!(agent);
+    }
 }
 
 pub(super) fn projected_client_token_volume() -> Value {
@@ -194,8 +264,14 @@ pub(super) fn projected_client_token_mount() -> Value {
     })
 }
 
-pub(super) fn agent_project_role_binding_plan(cx: &RenderCtx<'_>) -> render::RoleBindingPlan {
+pub(super) fn agent_project_role_binding_plan(
+    cx: &RenderCtx<'_>,
+    agent_ns: Option<&str>,
+) -> render::RoleBindingPlan {
     let name = format!("{}-agent-project", cx.name());
-    render::RoleBindingPlan::new(name.clone(), "auth", name)
-        .with_service_account(render::ServiceAccountSubjectPlan::new(cx.ns(), cx.name()))
+    let subject = match agent_ns {
+        Some(ans) => render::ServiceAccountSubjectPlan::new(ans, agent_service_account_name(cx)),
+        None => render::ServiceAccountSubjectPlan::new(cx.ns(), cx.name()),
+    };
+    render::RoleBindingPlan::new(name.clone(), "auth", name).with_service_account(subject)
 }

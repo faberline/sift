@@ -58,6 +58,7 @@ mod tests {
     use crate::operations::application::instance_service::{
         precreated_auth_delegator_from, InstanceService,
     };
+    use crate::operations::domain::instance_names::HTTP_PORT;
     use crate::operations::interfaces::crd::sift_spec::Sift;
     use crate::shared_kernel::instance_spec::InstanceSpec;
     use serde_json::json;
@@ -256,6 +257,236 @@ mod tests {
         let sift = agent_sift(json!({"agentNamespace": "observability"}), "ha");
 
         assert!(sift.other_namespace_children().is_empty());
+    }
+
+    fn find<'a>(
+        children: &'a [serde_json::Value],
+        kind: &str,
+        name: &str,
+    ) -> &'a serde_json::Value {
+        children
+            .iter()
+            .find(|v| v["kind"] == kind && v["metadata"]["name"] == name)
+            .unwrap_or_else(|| panic!("missing {kind}/{name}"))
+    }
+
+    fn env_value(child: &serde_json::Value, name: &str) -> String {
+        child["spec"]["template"]["spec"]["containers"][0]["env"]
+            .as_array()
+            .expect("container env")
+            .iter()
+            .find(|e| e["name"] == name)
+            .unwrap_or_else(|| panic!("no env {name}"))["value"]
+            .as_str()
+            .expect("env value")
+            .to_string()
+    }
+
+    #[test]
+    fn agent_namespace_moves_the_agent_objects() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha").render();
+
+        for (kind, name) in [
+            ("DaemonSet", "events-agent"),
+            ("DaemonSet", "events-agent-metrics"),
+            ("ServiceAccount", "events-agent"),
+            ("Role", "events-agent-pods"),
+            ("RoleBinding", "events-agent-pods"),
+        ] {
+            assert_eq!(
+                find(&children, kind, name)["metadata"]["namespace"],
+                "sift-agents",
+                "{kind}/{name} must be in the agent namespace"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_namespace_leaves_no_hostpath_or_root_in_the_instance_namespace() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha").render();
+
+        let mut agent_hostpaths = 0;
+        for child in &children {
+            let pod = &child["spec"]["template"]["spec"];
+            let name = child["metadata"]["name"].as_str().unwrap_or_default();
+            match child["metadata"]["namespace"].as_str() {
+                Some("observability") => {
+                    if let Some(volumes) = pod["volumes"].as_array() {
+                        assert!(
+                            volumes.iter().all(|v| v.get("hostPath").is_none()),
+                            "hostPath volume in the instance namespace: {name}"
+                        );
+                    }
+                    for container in pod["containers"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .chain(pod["initContainers"].as_array().into_iter().flatten())
+                    {
+                        assert_ne!(
+                            container["securityContext"]["runAsUser"],
+                            json!(0),
+                            "root container in the instance namespace: {name}"
+                        );
+                    }
+                }
+                Some("sift-agents") => {
+                    if let Some(volumes) = pod["volumes"].as_array() {
+                        agent_hostpaths += volumes
+                            .iter()
+                            .filter(|v| v.get("hostPath").is_some())
+                            .count();
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(
+            agent_hostpaths >= 2,
+            "the agent namespace must hold the hostPath volumes, found {agent_hostpaths}"
+        );
+    }
+
+    #[test]
+    fn agent_namespace_binds_projects_role_to_the_agent_service_account() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha").render();
+
+        let role = find(&children, "Role", "events-agent-project");
+        assert_eq!(role["metadata"]["namespace"], "observability");
+        let rules = role["rules"].as_array().expect("rules");
+        assert_eq!(rules.len(), 1, "the pods rule moved to the agent namespace");
+        assert_eq!(rules[0]["resources"], json!(["projects"]));
+
+        let binding = find(&children, "RoleBinding", "events-agent-project");
+        assert_eq!(binding["metadata"]["namespace"], "observability");
+        let subject = &binding["subjects"][0];
+        assert_eq!(subject["kind"], "ServiceAccount");
+        assert_eq!(subject["name"], "events-agent");
+        assert_eq!(subject["namespace"], "sift-agents");
+
+        let pods_binding = find(&children, "RoleBinding", "events-agent-pods");
+        assert_eq!(pods_binding["subjects"][0]["name"], "events-agent");
+        assert_eq!(pods_binding["subjects"][0]["namespace"], "sift-agents");
+
+        for daemon in ["events-agent", "events-agent-metrics"] {
+            assert_eq!(
+                find(&children, "DaemonSet", daemon)["spec"]["template"]["spec"]
+                    ["serviceAccountName"],
+                "events-agent",
+                "{daemon} runs as the agent service account"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_namespace_sets_the_cross_namespace_store_url() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha").render();
+
+        assert_eq!(
+            env_value(find(&children, "DaemonSet", "events-agent"), "SIFT_URL"),
+            format!("http://events.observability:{HTTP_PORT}")
+        );
+    }
+
+    #[test]
+    fn no_agent_namespace_renders_the_agent_as_before() {
+        let children = agent_sift(json!({}), "ha").render();
+
+        assert_eq!(
+            env_value(find(&children, "DaemonSet", "events-agent"), "SIFT_URL"),
+            format!("http://events:{HTTP_PORT}")
+        );
+        assert!(!children
+            .iter()
+            .any(|v| v["kind"] == "ServiceAccount" && v["metadata"]["name"] == "events-agent"));
+        assert!(!children
+            .iter()
+            .any(|v| v["metadata"]["name"] == "events-agent-pods"));
+        assert_eq!(
+            find(&children, "DaemonSet", "events-agent")["spec"]["template"]["spec"]
+                ["serviceAccountName"],
+            "events"
+        );
+
+        let role = find(&children, "Role", "events-agent-project");
+        assert_eq!(role["rules"].as_array().expect("rules").len(), 2);
+        let subject = &find(&children, "RoleBinding", "events-agent-project")["subjects"][0];
+        assert_eq!(subject["name"], "events");
+        assert_eq!(subject["namespace"], "observability");
+    }
+
+    #[test]
+    fn agent_namespace_equal_to_instance_namespace_renders_as_before() {
+        let plain = agent_sift(json!({}), "ha").render();
+        let same = agent_sift(json!({"agentNamespace": "observability"}), "ha").render();
+
+        assert_eq!(plain, same);
+    }
+
+    #[test]
+    fn agent_namespace_moves_the_single_node_daemon_set() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "singleNode").render();
+
+        for (kind, name) in [
+            ("DaemonSet", "events-agent"),
+            ("ServiceAccount", "events-agent"),
+            ("Role", "events-agent-pods"),
+            ("RoleBinding", "events-agent-pods"),
+        ] {
+            assert_eq!(
+                find(&children, kind, name)["metadata"]["namespace"],
+                "sift-agents",
+                "{kind}/{name}"
+            );
+        }
+        assert!(!children
+            .iter()
+            .any(|v| v["metadata"]["name"] == "events-agent-metrics"));
+        for child in &children {
+            if child["metadata"]["namespace"] == "observability" {
+                if let Some(volumes) = child["spec"]["template"]["spec"]["volumes"].as_array() {
+                    assert!(volumes.iter().all(|v| v.get("hostPath").is_none()));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn agent_namespace_children_are_all_declared() {
+        let sift = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha");
+        let declared = sift.other_namespace_children();
+
+        for child in sift.render().iter() {
+            let Some(namespace) = child["metadata"]["namespace"].as_str() else {
+                continue;
+            };
+            if namespace == "observability" {
+                continue;
+            }
+            let api_version = child["apiVersion"].as_str().unwrap_or_default();
+            let kind = child["kind"].as_str().unwrap_or_default();
+            let name = child["metadata"]["name"].as_str().unwrap_or_default();
+            assert!(
+                declared.iter().any(|d| d.api_version() == api_version
+                    && d.kind() == kind
+                    && d.namespace() == namespace
+                    && d.name() == name),
+                "undeclared child {kind}/{name} in {namespace}"
+            );
+        }
+    }
+
+    #[test]
+    fn agent_disabled_renders_no_agent_objects() {
+        let children = agent_sift(
+            json!({"agentNamespace": "sift-agents", "agent": "disabled"}),
+            "ha",
+        )
+        .render();
+
+        assert!(!children
+            .iter()
+            .any(|v| v["metadata"]["namespace"] == "sift-agents"));
     }
 
     #[test]
