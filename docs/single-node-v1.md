@@ -14,7 +14,7 @@ The profile is one `all`-role Pod on one PVC on Standard GKE, installed by the o
 - Retention is set by the `retentionDays` setting (R5).
 - Logs of a Pod that is deleted soon after exit are kept (R2).
 
-## Data root
+### Data root
 
 The Pod runs as user 65532 with no capability and has no init container. Kubernetes gives the volume `fsGroup` 65532. On a new disk the mount point `/var/lib/sift` is owned by root, with group 65532 and mode 2775. Sift opens it as it is and does not change its mode. It creates the directories below it with mode 0700 and the files with mode 0600. The operator does not run a root step. This needs `storage-durable` v0.6.1 or later (faberline/core#723).
 
