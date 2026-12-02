@@ -1,6 +1,7 @@
 mod support;
 
 mod acceptance_payload_cli;
+mod agent_namespace_rbac;
 mod bounded_dedupe_window;
 mod bounded_journal;
 mod bounded_projections;

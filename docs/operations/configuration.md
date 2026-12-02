@@ -648,6 +648,35 @@ The `Sift` resource has a `spec` (desired state) and a `status` (observed state,
 
 The operator renders two kinds of images: the Sift image from `spec.image` and the init image, which is pinned by digest unless `spec.initImage` is set.
 
+### Agent namespace
+
+`spec.logs.agentNamespace` moves the log and metrics agent to another namespace. The agent is the Pod that reads the logs of each node. The operator then creates these objects in the agent namespace:
+
+- the agent DaemonSets `<name>-agent` and, in the `ha` topology, `<name>-agent-metrics`;
+- the ServiceAccount `<name>-agent`;
+- the Role and RoleBinding `<name>-agent-pods`, which grant `get` and `list` on Pods;
+- the NetworkPolicy `<name>-agent-network`.
+
+The default is empty. An empty value renders the same objects as before, in the instance namespace. The field has no effect when it equals the instance namespace, or when `spec.logs.agent` is `disabled`.
+
+Pod Security: the agent needs `hostPath` volumes and root. The agent namespace must allow the `privileged` Pod Security level. The instance namespace stays at `restricted` and holds no `hostPath` or root workload.
+
+The agent reaches the server with `SIFT_URL` set to `http://<name>.<instance namespace>:<HTTP_PORT>`. The `projects` Role `<name>-agent-project` and its RoleBinding stay in the instance namespace, because the server runs its `SubjectAccessReview` there. The RoleBinding subject is the ServiceAccount `<name>-agent` in the agent namespace.
+
+NetworkPolicies: the agent policy lives in the agent namespace. Its egress reaches the gateway in the instance namespace. The gateway ingress accepts the agent Pods of the agent namespace.
+
+Operator RBAC: cluster-wide mode (`k8s/operator/cluster/clusterrole.yaml`) needs no new verb. Namespace-scoped mode (`docs/operations/operator-namespace-scoped.md`) needs a Role and a RoleBinding in the agent namespace. Copy `k8s/operator/namespaced-rbac/example/agent-namespace-role.yaml` and set the namespace in both documents.
+
+Cleanup: a Kubernetes `ownerReference` cannot cross namespaces. So the operator adds a finalizer to the `Sift` object. A delete of the `Sift` object, a change of the field and a clear of the field delete the agent objects of the old namespace. The operator deletes an object only when its labels and field manager prove that this `Sift` object made it. `status.agentNamespace` shows the namespace in use now. A delete waits, and the operator reports `Forbidden`, until the RBAC above exists in the agent namespace.
+
+Traps: this feature does not copy these objects into the agent namespace. Create them there yourself:
+
+- the `imagePullSecrets` Secrets;
+- the `tokensSecret` Secret, when `spec.auth` is `required`;
+- the `tokensSecretProviderClass` Secret or CSI class, when it is set.
+
+This is a local render proof only. It makes no claim for a live GKE cluster.
+
 ### SecretProviderClass example (GKE)
 
 For the GKE add-on, set `spec.secretsCsiDriver` to `secrets-store-gke.csi.k8s.io`.

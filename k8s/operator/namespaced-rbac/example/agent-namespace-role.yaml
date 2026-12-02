@@ -1,0 +1,47 @@
+# Example only. The cluster admin copies this file once for each agent
+# namespace and sets `metadata.namespace` to that namespace in both documents.
+# It holds the Role and RoleBinding that let the namespace-scoped operator
+# write the log and metrics agent objects (`spec.logs.agentNamespace`) in
+# that namespace. Cluster-wide mode (k8s/operator/cluster/) needs no such file.
+#
+# The agent namespace must allow the `privileged` Pod Security level.
+#
+# This file is not listed in example/kustomization.yaml: it is applied on its
+# own, next to the watched-namespace overlay.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: sift-operator-agent
+  namespace: sift-agents
+rules:
+  - apiGroups: [""]
+    resources: ["serviceaccounts"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: ["apps"]
+    resources: ["daemonsets"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: ["networking.k8s.io"]
+    resources: ["networkpolicies"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  - apiGroups: ["rbac.authorization.k8s.io"]
+    resources: ["roles", "rolebindings"]
+    verbs: ["get", "list", "watch", "create", "patch", "update", "delete"]
+  # Kubernetes requires the operator to hold the read verbs it delegates to
+  # the agent Role `<name>-agent-pods`.
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: sift-operator-agent
+  namespace: sift-agents
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: sift-operator-agent
+subjects:
+  - kind: ServiceAccount
+    name: sift-operator
+    namespace: sift-system
