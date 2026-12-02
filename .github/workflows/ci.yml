@@ -53,6 +53,18 @@ jobs:
         run: bash tests/candidate_root.sh
       - name: cargo test
         run: cargo test --locked -p sift
+      - name: fsgroup root test (as root)
+        run: |
+          set -euo pipefail
+          bin=$(cargo test --locked -p sift --lib --no-run --message-format=json \
+            | jq -r 'select(.reason == "compiler-artifact" and .profile.test == true and .target.name == "sift" and (.target.kind | index("lib"))) | .executable' \
+            | tail -n 1)
+          test -x "$bin"
+          sudo env FSGROUP_REQUIRE_ROOT=1 "$bin" \
+            --exact node::infrastructure::data_layout::tests::fsgroup_root_opens_for_every_role \
+            --nocapture --test-threads=1 | tee fsgroup-root-test.log
+          grep -q '1 passed' fsgroup-root-test.log
+          ! grep -q 'skipped' fsgroup-root-test.log
       - name: core build stamp
         run: bash scripts/faberline-core-test.sh build-stamp --lib
 

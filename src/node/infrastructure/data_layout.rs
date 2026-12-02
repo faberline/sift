@@ -218,6 +218,7 @@ mod tests {
     /// A new GKE volume: the root is owned by root, group 65532, mode 2775,
     /// and the service user (uid 65532) does not own it. Every role must open it.
     /// Needs root to build that layout; otherwise it prints `skipped` and passes.
+    /// Set FSGROUP_REQUIRE_ROOT=1 to make a skip a failure; CI does this.
     #[cfg(unix)]
     #[test]
     fn fsgroup_root_opens_for_every_role() {
@@ -225,7 +226,11 @@ mod tests {
         use std::os::unix::process::CommandExt;
         use std::process::Command;
 
-        if std::fs::metadata("/proc/self").map(|m| m.uid()).ok() != Some(0) {
+        let is_root = std::fs::metadata("/proc/self").map(|m| m.uid()).ok() == Some(0);
+        if !is_root {
+            if std::env::var_os("FSGROUP_REQUIRE_ROOT").is_some() {
+                panic!("FSGROUP_REQUIRE_ROOT is set, but this process is not root: the free test must not skip");
+            }
             eprintln!("skipped: needs root to build a root that the service user does not own");
             return;
         }
