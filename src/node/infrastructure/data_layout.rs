@@ -196,10 +196,10 @@ mod tests {
     fn fsgroup_child_opens_root() {
         use std::os::unix::fs::MetadataExt;
 
-        let Ok(root) = std::env::var("SIFT_FSGROUP_TEST_ROOT") else {
+        let Ok(root) = std::env::var("FSGROUP_TEST_ROOT") else {
             return;
         };
-        let role_name = std::env::var("SIFT_FSGROUP_TEST_ROLE").unwrap();
+        let role_name = std::env::var("FSGROUP_TEST_ROLE").unwrap();
         let role = ALL_ROLES
             .into_iter()
             .find(|role| role.as_str() == role_name)
@@ -249,8 +249,8 @@ mod tests {
                     "--nocapture",
                     "--test-threads=1",
                 ])
-                .env("SIFT_FSGROUP_TEST_ROOT", &root)
-                .env("SIFT_FSGROUP_TEST_ROLE", role.as_str())
+                .env("FSGROUP_TEST_ROOT", &root)
+                .env("FSGROUP_TEST_ROLE", role.as_str())
                 .uid(SERVICE_UID)
                 .gid(SERVICE_UID)
                 .output()
