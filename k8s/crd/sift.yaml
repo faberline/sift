@@ -234,6 +234,7 @@ spec:
                 backpressure: { type: string }
                 lastDataError: { type: string }
                 message: { type: string }
+                agentNamespace: { type: string }
                 conditions:
                   type: array
                   x-kubernetes-list-type: map

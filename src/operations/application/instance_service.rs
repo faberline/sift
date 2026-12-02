@@ -276,6 +276,7 @@ impl InstanceService {
                 "backpressure": "Healthy",
                 "lastDataError": "",
                 "message": message,
+                "agentNamespace": instance.agent_namespace().unwrap_or(""),
             }
         })
     }
@@ -366,13 +367,30 @@ impl InstanceService {
 
     /// The agent objects that live in the agent namespace. The operator owns
     /// them through these declarations; no render change happens here.
+    /// When the agent namespace moved or was cleared, the objects in the old
+    /// namespace are declared with `desired = false`, so the controller deletes them.
     pub(crate) fn other_namespace_children(
         &self,
         instance: &InstanceSpec,
     ) -> Vec<service_k8s::service::OtherNamespaceChild> {
-        let Some(agent_namespace) = instance.agent_namespace() else {
-            return Vec::new();
-        };
+        let current = instance.agent_namespace();
+        let mut out = current
+            .map(|ns| Self::agent_entries(instance, ns, true))
+            .unwrap_or_default();
+        if let Some(old) = instance.applied_agent_namespace.as_deref() {
+            if Some(old) != current {
+                out.extend(Self::agent_entries(instance, old, false));
+            }
+        }
+        out
+    }
+
+    /// The six agent declarations (five on single node) in `namespace`.
+    fn agent_entries(
+        instance: &InstanceSpec,
+        namespace: &str,
+        desired: bool,
+    ) -> Vec<service_k8s::service::OtherNamespaceChild> {
         let name = instance.name.clone();
         let mut objects = vec![("apps/v1", "DaemonSet", format!("{name}-agent"))];
         if instance.settings.topology == InstanceTopology::Ha {
@@ -402,9 +420,9 @@ impl InstanceService {
                 service_k8s::service::OtherNamespaceChild::new(
                     api_version,
                     kind,
-                    agent_namespace,
+                    namespace,
                     object_name,
-                    true,
+                    desired,
                 )
                 .with_expected_labels(BTreeMap::from([
                     ("app.kubernetes.io/name".to_string(), APP.to_string()),

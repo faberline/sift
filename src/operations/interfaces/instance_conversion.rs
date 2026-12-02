@@ -38,6 +38,11 @@ impl From<&Sift> for InstanceSpec {
             name: sift.name_any(),
             namespace: sift.namespace().unwrap_or_else(|| "default".to_string()),
             uid: sift.metadata.uid.clone(),
+            applied_agent_namespace: sift
+                .status
+                .as_ref()
+                .map(|s| s.agent_namespace.clone())
+                .filter(|ns| !ns.is_empty()),
             generation: sift.metadata.generation.unwrap_or(0),
             settings: InstanceSettings {
                 image: spec.image.clone(),
@@ -265,6 +270,30 @@ mod tests {
         .unwrap();
         let plain = InstanceSpec::from(&Sift::new("events", plain)).settings;
         assert_eq!(plain.logs.agent_namespace, None);
+    }
+
+    #[test]
+    fn status_agent_namespace_reaches_the_instance_spec() {
+        let spec: SiftSpec = serde_json::from_value(serde_json::json!({
+            "image": "example.invalid/sift:test",
+            "peerTlsSecret": "sift-peer-tls",
+            "logs": {"agentNamespace": "sift-agents"}
+        }))
+        .unwrap();
+        let mut sift = Sift::new("events", spec.clone());
+        sift.status = Some(
+            serde_json::from_value(serde_json::json!({"agentNamespace": "old-agents"})).unwrap(),
+        );
+        let applied = InstanceSpec::from(&sift).applied_agent_namespace;
+        assert_eq!(applied, Some("old-agents".to_string()));
+
+        let mut cleared = Sift::new("events", spec.clone());
+        cleared.status =
+            Some(serde_json::from_value(serde_json::json!({"agentNamespace": ""})).unwrap());
+        assert_eq!(InstanceSpec::from(&cleared).applied_agent_namespace, None);
+
+        let no_status = Sift::new("events", spec);
+        assert_eq!(InstanceSpec::from(&no_status).applied_agent_namespace, None);
     }
 
     #[test]
