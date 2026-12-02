@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use serde_json::{json, Value};
 use service_k8s::render::{self, RenderCtx};
 
 use crate::operations::domain::instance_names::{
@@ -57,6 +58,38 @@ fn role_peer(cx: &RenderCtx<'_>, role: &str) -> render::NetworkPeerPlan {
     render::NetworkPeerPlan::same_namespace_pods(full_role_selector(cx, role))
 }
 
+/// A role in the instance namespace, named on purpose. An agent in another
+/// namespace reaches the role there, so the peer states that namespace.
+fn instance_role_peer(cx: &RenderCtx<'_>, role: &str) -> render::NetworkPeerPlan {
+    render::NetworkPeerPlan::pods_in_namespace(cx.ns(), full_role_selector(cx, role))
+}
+
+/// The agent pods of `agent_ns`. They run there, so the peer names that namespace.
+fn agent_pod_peer(agent_ns: &str, name: &str) -> render::NetworkPeerPlan {
+    render::NetworkPeerPlan::pods_in_namespace(agent_ns, agent_pod_labels(name))
+}
+
+/// The labels of the agent pods of instance `name`.
+fn agent_pod_labels(name: &str) -> BTreeMap<String, String> {
+    BTreeMap::from([
+        ("app.kubernetes.io/name".to_string(), APP.to_string()),
+        ("app.kubernetes.io/instance".to_string(), name.to_string()),
+        (
+            "sift.axiom.dev/role".to_string(),
+            AGENT_COMPONENT.to_string(),
+        ),
+    ])
+}
+
+/// The peer of the agent pods for the self-ingress rule on port 9318. With no
+/// agent namespace, the agent pods are in the instance namespace.
+fn agent_self_peer(cx: &RenderCtx<'_>, agent_ns: Option<&str>) -> render::NetworkPeerPlan {
+    match agent_ns {
+        Some(ans) => agent_pod_peer(ans, cx.name()),
+        None => render::NetworkPeerPlan::same_namespace_pods(agent_pod_labels(cx.name())),
+    }
+}
+
 fn instance_peer(cx: &RenderCtx<'_>) -> render::NetworkPeerPlan {
     render::NetworkPeerPlan::same_namespace_pods(BTreeMap::from([
         ("app.kubernetes.io/name".to_string(), APP.to_string()),
@@ -100,6 +133,7 @@ pub(super) fn single_node_network_policy_plans(
     spec: &SiftSpec,
     kubernetes_api_cidrs: &[String],
     kubernetes_api_ports: &[u16],
+    agent_ns: Option<&str>,
 ) -> Vec<render::NetworkPolicyPlan> {
     let mut all =
         role_network_policy(cx, ALL_COMPONENT).with_ingress(render::NetworkRulePlan::new(
@@ -109,6 +143,12 @@ pub(super) fn single_node_network_policy_plans(
                 render::NetworkPortPlan::tcp(OTLP_GRPC_PORT),
             ],
         ));
+    if let Some(ans) = agent_ns {
+        all = all.with_ingress(render::NetworkRulePlan::new(
+            vec![agent_pod_peer(ans, cx.name())],
+            vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
+        ));
+    }
     if store_uses_gcs(spec) {
         all = all.with_egress(metadata_server_egress());
     }
@@ -118,9 +158,14 @@ pub(super) fn single_node_network_policy_plans(
             kubernetes_api_ports,
         ));
     }
+    let all_peer = if agent_ns.is_some() {
+        instance_role_peer(cx, ALL_COMPONENT)
+    } else {
+        role_peer(cx, ALL_COMPONENT)
+    };
     let mut agent =
         role_network_policy(cx, AGENT_COMPONENT).with_egress(render::NetworkRulePlan::new(
-            vec![role_peer(cx, ALL_COMPONENT)],
+            vec![all_peer],
             vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
         ));
     if !kubernetes_api_cidrs.is_empty() {
@@ -141,6 +186,7 @@ pub(super) fn network_policy_plans(
     spec: &SiftSpec,
     kubernetes_api_cidrs: &[String],
     kubernetes_api_ports: &[u16],
+    agent_ns: Option<&str>,
 ) -> Vec<render::NetworkPolicyPlan> {
     let default_deny = default_deny_policy(cx);
 
@@ -225,25 +271,36 @@ pub(super) fn network_policy_plans(
         vec![role_peer(cx, CONTROL_COMPONENT)],
         vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
     ));
-    let mut agent =
-        role_network_policy(cx, AGENT_COMPONENT).with_egress(render::NetworkRulePlan::new(
-            vec![role_peer(cx, GATEWAY_COMPONENT)],
+    if let Some(ans) = agent_ns {
+        gateway = gateway.with_ingress(render::NetworkRulePlan::new(
+            vec![agent_pod_peer(ans, cx.name())],
             vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
         ));
-    agent = agent.with_egress(render::NetworkRulePlan::new(
-        vec![render::NetworkPeerPlan::same_namespace_pods(
+    }
+    let gateway_peer = if agent_ns.is_some() {
+        instance_role_peer(cx, GATEWAY_COMPONENT)
+    } else {
+        role_peer(cx, GATEWAY_COMPONENT)
+    };
+    let mut agent =
+        role_network_policy(cx, AGENT_COMPONENT).with_egress(render::NetworkRulePlan::new(
+            vec![gateway_peer],
+            vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
+        ));
+    let scrape_peer = if agent_ns.is_some() {
+        render::NetworkPeerPlan::pods_in_namespace(
+            cx.ns(),
             BTreeMap::from([("sift.axiom.dev/scrape".into(), "true".into())]),
-        )],
-        vec![],
-    ));
+        )
+    } else {
+        render::NetworkPeerPlan::same_namespace_pods(BTreeMap::from([(
+            "sift.axiom.dev/scrape".into(),
+            "true".into(),
+        )]))
+    };
+    agent = agent.with_egress(render::NetworkRulePlan::new(vec![scrape_peer], vec![]));
     agent = agent.with_ingress(render::NetworkRulePlan::new(
-        vec![render::NetworkPeerPlan::same_namespace_pods(
-            BTreeMap::from([
-                ("app.kubernetes.io/name".into(), APP.into()),
-                ("app.kubernetes.io/instance".into(), cx.name().into()),
-                ("sift.axiom.dev/role".into(), AGENT_COMPONENT.into()),
-            ]),
-        )],
+        vec![agent_self_peer(cx, agent_ns)],
         vec![render::NetworkPortPlan::tcp(9318)],
     ));
     if !kubernetes_api_cidrs.is_empty() {
@@ -294,6 +351,22 @@ pub(super) fn network_policy_plans(
     }
     plans.push(backup);
     plans
+}
+
+/// Moves the agent NetworkPolicy to the agent namespace. It selects the agent
+/// pods, and those pods run in that namespace. The other policies stay.
+pub(super) fn move_agent_network_policy_to_namespace(
+    children: &mut [Value],
+    name: &str,
+    agent_ns: &str,
+) {
+    let policy = format!("{name}-agent-network");
+    for child in children.iter_mut() {
+        if child["kind"] != "NetworkPolicy" || child["metadata"]["name"] != policy.as_str() {
+            continue;
+        }
+        child["metadata"]["namespace"] = json!(agent_ns);
+    }
 }
 
 pub(super) fn fqdn_network_policy_plans(

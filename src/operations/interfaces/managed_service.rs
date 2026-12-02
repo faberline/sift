@@ -529,4 +529,212 @@ mod tests {
         assert_eq!(observed[0].message, "m");
         assert_eq!(observed[0].last_transition_time, "2026-01-01T00:00:00Z");
     }
+
+    /// The NetworkPolicy named `name` in the rendered children.
+    fn network_policy<'a>(children: &'a [serde_json::Value], name: &str) -> &'a serde_json::Value {
+        find(children, "NetworkPolicy", name)
+    }
+
+    /// The `namespaceSelector` name of a peer (`from[]` or `to[]`).
+    fn peer_namespace(peer: &serde_json::Value) -> &str {
+        peer["namespaceSelector"]["matchLabels"]["kubernetes.io/metadata.name"]
+            .as_str()
+            .expect("peer namespace")
+    }
+
+    /// The agent pod labels that the gateway and all policies must accept.
+    fn agent_pod_labels() -> serde_json::Value {
+        json!({
+            "app.kubernetes.io/name": "sift",
+            "app.kubernetes.io/instance": "events",
+            "sift.axiom.dev/role": "agent"
+        })
+    }
+
+    #[test]
+    fn agent_namespace_network_policy_lives_in_the_agent_namespace() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha").render();
+
+        assert_eq!(
+            network_policy(&children, "events-agent-network")["metadata"]["namespace"],
+            "sift-agents"
+        );
+        assert_eq!(
+            network_policy(&children, "events-network")["metadata"]["namespace"],
+            "observability"
+        );
+        assert_eq!(
+            network_policy(&children, "events-gateway-network")["metadata"]["namespace"],
+            "observability"
+        );
+    }
+
+    /// Guards the cross-namespace target. The old render already names the
+    /// instance namespace for this peer, so this passes before the change too.
+    #[test]
+    fn agent_namespace_network_agent_egress_reaches_the_gateway_in_the_instance_namespace() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha").render();
+
+        let egress = network_policy(&children, "events-agent-network")["spec"]["egress"]
+            .as_array()
+            .expect("egress rules");
+        let reaches_gateway = egress.iter().any(|rule| {
+            rule["ports"]
+                .as_array()
+                .is_some_and(|ports| ports.iter().any(|p| p["port"] == HTTP_PORT))
+                && rule["to"].as_array().is_some_and(|peers| {
+                    peers.iter().any(|peer| {
+                        peer_namespace(peer) == "observability"
+                            && peer["podSelector"]["matchLabels"]["sift.axiom.dev/role"]
+                                == "gateway"
+                    })
+                })
+        });
+        assert!(
+            reaches_gateway,
+            "agent egress must reach the gateway in observability"
+        );
+    }
+
+    #[test]
+    fn agent_namespace_network_gateway_ingress_allows_the_agent_namespace() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha").render();
+
+        let ingress = network_policy(&children, "events-gateway-network")["spec"]["ingress"]
+            .as_array()
+            .expect("ingress rules");
+        let allows_agents = ingress.iter().any(|rule| {
+            rule["from"].as_array().is_some_and(|peers| {
+                peers.iter().any(|peer| {
+                    peer_namespace(peer) == "sift-agents"
+                        && peer["podSelector"]["matchLabels"] == agent_pod_labels()
+                })
+            }) && rule["ports"]
+                .as_array()
+                .is_some_and(|ports| ports.iter().any(|p| p["port"] == HTTP_PORT))
+        });
+        assert!(
+            allows_agents,
+            "gateway must accept the agent pods of sift-agents"
+        );
+
+        let keeps_any_rule = ingress.iter().any(|rule| {
+            rule.get("from").is_none()
+                && rule["ports"]
+                    .as_array()
+                    .is_some_and(|ports| ports.iter().any(|p| p["port"] == HTTP_PORT))
+        });
+        assert!(keeps_any_rule, "the existing any() ingress rule must stay");
+    }
+
+    #[test]
+    fn agent_namespace_network_agent_self_ingress_stays_in_the_agent_namespace() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha").render();
+
+        let ingress = network_policy(&children, "events-agent-network")["spec"]["ingress"]
+            .as_array()
+            .expect("agent ingress rules");
+        let self_rule = ingress
+            .iter()
+            .find(|rule| rule["ports"][0]["port"] == 9318)
+            .expect("agent self-ingress on 9318");
+        assert_eq!(peer_namespace(&self_rule["from"][0]), "sift-agents");
+        assert_eq!(
+            self_rule["from"][0]["podSelector"]["matchLabels"],
+            agent_pod_labels()
+        );
+    }
+
+    #[test]
+    fn agent_namespace_network_single_node_moves_and_allows_the_agent() {
+        let children = agent_sift(json!({"agentNamespace": "sift-agents"}), "singleNode").render();
+
+        assert_eq!(
+            network_policy(&children, "events-agent-network")["metadata"]["namespace"],
+            "sift-agents"
+        );
+        assert_eq!(
+            network_policy(&children, "events-network")["metadata"]["namespace"],
+            "observability"
+        );
+
+        let agent_egress = network_policy(&children, "events-agent-network")["spec"]["egress"]
+            .as_array()
+            .expect("agent egress");
+        let reaches_all = agent_egress.iter().any(|rule| {
+            rule["to"].as_array().is_some_and(|peers| {
+                peers.iter().any(|peer| {
+                    peer_namespace(peer) == "observability"
+                        && peer["podSelector"]["matchLabels"]["sift.axiom.dev/role"] == "all"
+                })
+            })
+        });
+        assert!(
+            reaches_all,
+            "agent egress must reach the all pod in observability"
+        );
+
+        let all_ingress = network_policy(&children, "events-all-network")["spec"]["ingress"]
+            .as_array()
+            .expect("all ingress rules");
+        let allows_agents = all_ingress.iter().any(|rule| {
+            rule["from"].as_array().is_some_and(|peers| {
+                peers.iter().any(|peer| {
+                    peer_namespace(peer) == "sift-agents"
+                        && peer["podSelector"]["matchLabels"] == agent_pod_labels()
+                })
+            })
+        });
+        assert!(
+            allows_agents,
+            "the all pod must accept the agent pods of sift-agents"
+        );
+    }
+
+    #[test]
+    fn agent_namespace_network_empty_keeps_the_network_policies() {
+        for topology in ["ha", "singleNode"] {
+            let plain = agent_sift(json!({}), topology).render();
+
+            for policy in plain.iter().filter(|c| c["kind"] == "NetworkPolicy") {
+                assert_eq!(
+                    policy["metadata"]["namespace"], "observability",
+                    "{topology}"
+                );
+            }
+            let gateway_ingress = plain
+                .iter()
+                .find(|c| c["metadata"]["name"] == "events-gateway-network")
+                .map(|c| c["spec"]["ingress"].to_string())
+                .unwrap_or_default();
+            assert!(!gateway_ingress.contains("sift-agents"), "{topology}");
+        }
+
+        let plain = agent_sift(json!({}), "ha").render();
+        let same_namespace = agent_sift(json!({"agentNamespace": "observability"}), "ha").render();
+        let policies = |children: &[serde_json::Value]| -> Vec<serde_json::Value> {
+            children
+                .iter()
+                .filter(|c| c["kind"] == "NetworkPolicy")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(policies(&plain), policies(&same_namespace));
+    }
+
+    #[test]
+    fn agent_namespace_network_declared_child_matches() {
+        let sift = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha");
+        let children = sift.render();
+
+        let declared = sift
+            .other_namespace_children()
+            .into_iter()
+            .find(|child| child.kind() == "NetworkPolicy" && child.name() == "events-agent-network")
+            .expect("the agent NetworkPolicy is declared");
+        let rendered = network_policy(&children, "events-agent-network");
+        assert_eq!(declared.namespace(), "sift-agents");
+        assert_eq!(rendered["metadata"]["namespace"], declared.namespace());
+        assert_eq!(rendered["metadata"]["name"], declared.name());
+    }
 }
