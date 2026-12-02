@@ -19,7 +19,8 @@ use crate::operations::infrastructure::k8s::api_endpoint_discovery::discover_kub
 use crate::operations::infrastructure::k8s::backup_cron_job::backup_cron_job_plan;
 use crate::operations::infrastructure::k8s::fqdn_support::ensure_fqdn_network_policy_served;
 use crate::operations::infrastructure::k8s::network_policy::{
-    fqdn_network_policy_plans, network_policy_plans, single_node_network_policy_plans,
+    fqdn_network_policy_plans, move_agent_network_policy_to_namespace, network_policy_plans,
+    single_node_network_policy_plans,
 };
 use crate::operations::infrastructure::k8s::role_workloads::{
     auth_delegator_binding_name, client_service_plan, deployment_role_plan, disruption_budget_plan,
@@ -73,6 +74,7 @@ fn place_agent_in_namespace(children: &mut Vec<Value>, name: &str, agent_ns: &st
             .expect("Sift typed Kubernetes workload plan must be valid"),
     );
     move_agent_to_namespace(children, name, agent_ns);
+    move_agent_network_policy_to_namespace(children, name, agent_ns);
 }
 
 /// The single-node instance: one all-role StatefulSet with one volume, its
@@ -106,6 +108,7 @@ fn render_single_node(
         &instance.settings,
         kubernetes_api_cidrs,
         kubernetes_api_ports,
+        agent_ns,
     ) {
         plan.add_network_policy(policy);
     }
@@ -278,6 +281,7 @@ fn render_children(
         &instance.settings,
         kubernetes_api_cidrs,
         kubernetes_api_ports,
+        agent_ns,
     ) {
         plan.add_network_policy(policy);
     }
