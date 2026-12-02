@@ -707,5 +707,6 @@ spec:
 | `status.backpressure` | string | no | none | Backpressure state of ingest. |
 | `status.lastDataError` | string | no | none | Last data error. |
 | `status.message` | string | no | none | Human-readable status message. |
+| `status.agentNamespace` | string | no | none | Namespace that holds the agent objects now, as the operator last applied it. Empty or absent means the instance namespace. The operator uses it to delete the agent objects in the old namespace. |
 | `status.conditions` | array | no | none | Conditions of the instance. `AuthDelegatorBinding` is set only when `SIFT_OPERATOR_PRECREATED_AUTH_DELEGATOR=true` and `auth: kubernetes`: `False` with `PrecreatedBindingMissing` when the pre-created ClusterRoleBinding is missing, `True` with `PrecreatedBindingFound` when it exists. |
 

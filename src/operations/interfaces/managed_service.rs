@@ -62,7 +62,7 @@ mod tests {
     use crate::operations::interfaces::crd::sift_spec::Sift;
     use crate::shared_kernel::instance_spec::InstanceSpec;
     use serde_json::json;
-    use service_k8s::{ConditionStatus, ManagedService};
+    use service_k8s::{ConditionStatus, ManagedService, ReadyFacts};
 
     fn instance() -> InstanceSpec {
         let sift: Sift = serde_json::from_value(json!({
@@ -257,6 +257,151 @@ mod tests {
         let sift = agent_sift(json!({"agentNamespace": "observability"}), "ha");
 
         assert!(sift.other_namespace_children().is_empty());
+    }
+
+    /// A Sift `events` whose status records the agent namespace `applied`.
+    fn agent_sift_with_status(logs: serde_json::Value, topology: &str, applied: &str) -> Sift {
+        serde_json::from_value(json!({
+            "apiVersion": "sift.axiom.dev/v1alpha1",
+            "kind": "Sift",
+            "metadata": {
+                "name": "events",
+                "namespace": "observability",
+                "uid": "sift-owner-uid",
+                "generation": 7
+            },
+            "spec": {
+                "image": "example.invalid/sift:test",
+                "peerTlsSecret": "sift-peer-tls",
+                "topology": topology,
+                "logs": logs
+            },
+            "status": {"agentNamespace": applied}
+        }))
+        .expect("decode Sift resource")
+    }
+
+    fn kind_and_name(children: &[service_k8s::service::OtherNamespaceChild]) -> Vec<(&str, &str)> {
+        children
+            .iter()
+            .map(|child| (child.kind(), child.name()))
+            .collect()
+    }
+
+    #[test]
+    fn other_namespace_children_retire_the_old_namespace() {
+        let sift =
+            agent_sift_with_status(json!({"agentNamespace": "new-agents"}), "ha", "old-agents");
+
+        let children = sift.other_namespace_children();
+        assert_eq!(children.len(), 12);
+        let (current, retired) = children.split_at(6);
+        for child in current {
+            assert_eq!(child.namespace(), "new-agents");
+            assert!(child.desired());
+        }
+        for child in retired {
+            assert_eq!(child.namespace(), "old-agents");
+            assert!(!child.desired());
+        }
+        assert_eq!(kind_and_name(current), kind_and_name(retired));
+    }
+
+    #[test]
+    fn other_namespace_children_retire_when_the_field_is_cleared() {
+        let sift = agent_sift_with_status(json!({}), "ha", "old-agents");
+
+        let children = sift.other_namespace_children();
+        assert_eq!(children.len(), 6);
+        for child in &children {
+            assert_eq!(child.namespace(), "old-agents");
+            assert!(!child.desired());
+        }
+    }
+
+    #[test]
+    fn other_namespace_children_retire_when_the_agent_is_disabled() {
+        let sift = agent_sift_with_status(
+            json!({"agentNamespace": "new-agents", "agent": "disabled"}),
+            "ha",
+            "old-agents",
+        );
+
+        let children = sift.other_namespace_children();
+        assert_eq!(children.len(), 6);
+        for child in &children {
+            assert_eq!(child.namespace(), "old-agents");
+            assert!(!child.desired());
+        }
+    }
+
+    #[test]
+    fn other_namespace_children_do_not_retire_the_same_namespace() {
+        let sift = agent_sift_with_status(
+            json!({"agentNamespace": "same-agents"}),
+            "ha",
+            "same-agents",
+        );
+
+        let children = sift.other_namespace_children();
+        assert_eq!(children.len(), 6);
+        for child in &children {
+            assert_eq!(child.namespace(), "same-agents");
+            assert!(child.desired());
+        }
+    }
+
+    #[test]
+    fn other_namespace_children_do_not_retire_without_status() {
+        let sift = agent_sift(json!({}), "ha");
+
+        assert!(sift.other_namespace_children().is_empty());
+    }
+
+    #[test]
+    fn other_namespace_children_cover_every_declared_kind_for_deletion() {
+        let sift =
+            agent_sift_with_status(json!({"agentNamespace": "new-agents"}), "ha", "old-agents");
+        let labels = std::collections::BTreeMap::from([
+            (
+                "app.kubernetes.io/name".to_string(),
+                crate::operations::domain::instance_names::APP.to_string(),
+            ),
+            (
+                "app.kubernetes.io/instance".to_string(),
+                "events".to_string(),
+            ),
+        ]);
+        let children = sift.other_namespace_children();
+        let (current, retired) = children.split_at(6);
+        for child in retired {
+            assert_eq!(child.expected_labels(), &labels);
+        }
+        let mut current_kinds: Vec<&str> = current.iter().map(|child| child.kind()).collect();
+        let mut retired_kinds: Vec<&str> = retired.iter().map(|child| child.kind()).collect();
+        current_kinds.sort_unstable();
+        current_kinds.dedup();
+        retired_kinds.sort_unstable();
+        retired_kinds.dedup();
+        assert_eq!(current_kinds, retired_kinds);
+    }
+
+    #[test]
+    fn status_patch_records_the_agent_namespace() {
+        let sift = agent_sift(json!({"agentNamespace": "sift-agents"}), "ha");
+
+        let patch = sift.status_patch(&ReadyFacts::new(std::collections::HashMap::new()));
+
+        assert_eq!(patch["status"]["agentNamespace"], "sift-agents");
+    }
+
+    #[test]
+    fn status_patch_clears_it_when_the_field_is_empty() {
+        let sift = agent_sift_with_status(json!({}), "ha", "old-agents");
+
+        let patch = sift.status_patch(&ReadyFacts::new(std::collections::HashMap::new()));
+
+        assert_eq!(patch["status"]["agentNamespace"], "");
     }
 
     fn find<'a>(

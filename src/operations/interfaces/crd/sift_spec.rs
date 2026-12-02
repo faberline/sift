@@ -275,6 +275,9 @@ pub struct SiftStatus {
     pub backpressure: String,
     pub last_data_error: String,
     pub message: String,
+    /// The namespace that holds the agent objects now. Empty means the instance namespace.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub agent_namespace: String,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub conditions: Vec<service_k8s::Condition>,
 }
@@ -314,6 +317,20 @@ mod tests {
         }
         json.push('}');
         serde_json::from_str(&json)
+    }
+
+    #[test]
+    fn status_agent_namespace_is_omitted_when_empty() {
+        use super::SiftStatus;
+        let empty = serde_json::to_value(SiftStatus::default()).unwrap();
+        assert!(empty.get("agentNamespace").is_none());
+
+        let status = SiftStatus {
+            agent_namespace: "x".into(),
+            ..SiftStatus::default()
+        };
+        let value = serde_json::to_value(status).unwrap();
+        assert_eq!(value["agentNamespace"], "x");
     }
 
     #[test]

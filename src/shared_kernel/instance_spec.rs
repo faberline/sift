@@ -9,6 +9,8 @@ pub(crate) struct InstanceSpec {
     pub uid: Option<String>,
     pub generation: i64,
     pub settings: InstanceSettings,
+    /// The agent namespace that `status.agentNamespace` recorded (the last applied one). `None` when status has none.
+    pub applied_agent_namespace: Option<String>,
 }
 
 #[derive(Clone, Debug)]
