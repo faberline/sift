@@ -174,4 +174,119 @@ mod tests {
         drop(first);
         DataLayout::open(temp.path(), StorageRole::All).unwrap();
     }
+
+    #[cfg(unix)]
+    const SERVICE_UID: u32 = 65532;
+
+    #[cfg(unix)]
+    const ALL_ROLES: [StorageRole; 7] = [
+        StorageRole::All,
+        StorageRole::Agent,
+        StorageRole::Gateway,
+        StorageRole::Query,
+        StorageRole::Store,
+        StorageRole::Control,
+        StorageRole::Operator,
+    ];
+
+    /// Runs inside a child process started by `fsgroup_root_opens_for_every_role`.
+    /// Does nothing in a normal test run.
+    #[cfg(unix)]
+    #[test]
+    fn fsgroup_child_opens_root() {
+        use std::os::unix::fs::MetadataExt;
+
+        let Ok(root) = std::env::var("FSGROUP_TEST_ROOT") else {
+            return;
+        };
+        let role_name = std::env::var("FSGROUP_TEST_ROLE").unwrap();
+        let role = ALL_ROLES
+            .into_iter()
+            .find(|role| role.as_str() == role_name)
+            .expect("a known storage role");
+        let root = std::path::PathBuf::from(root);
+
+        DataLayout::open(&root, role).unwrap();
+
+        let control = std::fs::metadata(root.join("control")).unwrap();
+        assert_eq!(control.mode() & 0o777, 0o700);
+        assert_eq!(control.uid(), SERVICE_UID);
+        let root_mode = std::fs::metadata(&root).unwrap().mode() & 0o7777;
+        assert_eq!(root_mode, 0o2775);
+    }
+
+    /// A new GKE volume: the root is owned by root, group 65532, mode 2775,
+    /// and the service user (uid 65532) does not own it. Every role must open it.
+    /// Needs root to build that layout; otherwise it prints `skipped` and passes.
+    /// Set FSGROUP_REQUIRE_ROOT=1 to make a skip a failure; CI does this.
+    #[cfg(unix)]
+    #[test]
+    fn fsgroup_root_opens_for_every_role() {
+        use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
+        use std::os::unix::process::CommandExt;
+        use std::process::Command;
+
+        let is_root = std::fs::metadata("/proc/self").map(|m| m.uid()).ok() == Some(0);
+        if !is_root {
+            if std::env::var_os("FSGROUP_REQUIRE_ROOT").is_some() {
+                panic!("FSGROUP_REQUIRE_ROOT is set, but this process is not root: the free test must not skip");
+            }
+            eprintln!("skipped: needs root to build a root that the service user does not own");
+            return;
+        }
+
+        let base = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(base.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        let bin = base.path().join("test-bin");
+        std::fs::copy(std::env::current_exe().unwrap(), &bin).unwrap();
+        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+        for role in ALL_ROLES {
+            let root = base.path().join(role.as_str());
+            std::fs::create_dir(&root).unwrap();
+            chown(&root, Some(0), Some(SERVICE_UID)).unwrap();
+            std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o2775)).unwrap();
+
+            let output = Command::new(&bin)
+                .args([
+                    "--exact",
+                    "node::infrastructure::data_layout::tests::fsgroup_child_opens_root",
+                    "--nocapture",
+                    "--test-threads=1",
+                ])
+                .env("FSGROUP_TEST_ROOT", &root)
+                .env("FSGROUP_TEST_ROLE", role.as_str())
+                .uid(SERVICE_UID)
+                .gid(SERVICE_UID)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(
+                output.status.success(),
+                "role {} could not open a root it does not own: {stderr}",
+                role.as_str()
+            );
+            assert!(
+                stdout.contains("1 passed"),
+                "role {}: the child ran no test: {stdout}",
+                role.as_str()
+            );
+        }
+    }
+
+    /// The usual case (this process owns the root, mode 0700) must not change.
+    #[cfg(unix)]
+    #[test]
+    fn fsgroup_closed_root_still_opens() {
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+
+        let temp = tempfile::tempdir().unwrap();
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        DataLayout::open(temp.path(), StorageRole::All).unwrap();
+
+        let mode = std::fs::metadata(temp.path()).unwrap().mode() & 0o7777;
+        assert_eq!(mode, 0o700);
+    }
 }
