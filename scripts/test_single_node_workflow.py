@@ -99,6 +99,20 @@ class SingleNodeWorkflowTest(unittest.TestCase):
         for name in ["kustomization.yaml", "sift.yaml", "images-config.yaml"]:
             self.assertNotIn("REPLACE_ME", self.read(f"{OVERLAY}/{name}"))
 
+    def test_overlay_enables_the_agents_with_literal_gke_fields(self):
+        sift = self.read(f"{OVERLAY}/sift.yaml")
+        self.assertNotIn("agent: disabled", sift)
+        for text in [
+            "gcpProjectId: sift-acceptance",
+            "gkeClusterName: faberline-test",
+            "gkeLocation: asia-east1-a",
+        ]:
+            self.assertIn(text, sift)
+        self.assertNotIn("REPLACE_ME", sift)
+        self.assertNotIn("axiom-", sift)
+        self.assertNotIn("namespaces:", sift)
+        self.assertNotIn("agentNamespace", sift)
+
     def test_setup_recreates_every_operator_pod_and_does_not_patch_the_service_account(self):
         script = self.read("scripts/single_node/acceptance/run.sh")
         self.assertNotIn("patch serviceaccount", script)
