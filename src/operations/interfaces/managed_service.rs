@@ -167,7 +167,7 @@ mod tests {
     }
 
     /// A Sift `events` in `observability` with the given logs and topology.
-    fn agent_sift(logs: serde_json::Value, topology: &str) -> Sift {
+    pub(super) fn agent_sift(logs: serde_json::Value, topology: &str) -> Sift {
         serde_json::from_value(json!({
             "apiVersion": "sift.axiom.dev/v1alpha1",
             "kind": "Sift",
@@ -232,12 +232,12 @@ mod tests {
     }
 
     #[test]
-    fn other_namespace_children_skip_metrics_daemon_set_on_single_node() {
+    fn other_namespace_children_name_the_metrics_daemon_set_on_single_node() {
         let sift = agent_sift(json!({"agentNamespace": "sift-agents"}), "singleNode");
 
         let children = sift.other_namespace_children();
-        assert_eq!(children.len(), 5);
-        assert!(!children
+        assert_eq!(children.len(), 6);
+        assert!(children
             .iter()
             .any(|child| child.name() == "events-agent-metrics"));
     }
@@ -404,7 +404,7 @@ mod tests {
         assert_eq!(patch["status"]["agentNamespace"], "");
     }
 
-    fn find<'a>(
+    pub(super) fn find<'a>(
         children: &'a [serde_json::Value],
         kind: &str,
         name: &str,
@@ -574,6 +574,7 @@ mod tests {
 
         for (kind, name) in [
             ("DaemonSet", "events-agent"),
+            ("DaemonSet", "events-agent-metrics"),
             ("ServiceAccount", "events-agent"),
             ("Role", "events-agent-pods"),
             ("RoleBinding", "events-agent-pods"),
@@ -584,9 +585,6 @@ mod tests {
                 "{kind}/{name}"
             );
         }
-        assert!(!children
-            .iter()
-            .any(|v| v["metadata"]["name"] == "events-agent-metrics"));
         for child in &children {
             if child["metadata"]["namespace"] == "observability" {
                 if let Some(volumes) = child["spec"]["template"]["spec"]["volumes"].as_array() {
@@ -676,7 +674,10 @@ mod tests {
     }
 
     /// The NetworkPolicy named `name` in the rendered children.
-    fn network_policy<'a>(children: &'a [serde_json::Value], name: &str) -> &'a serde_json::Value {
+    pub(super) fn network_policy<'a>(
+        children: &'a [serde_json::Value],
+        name: &str,
+    ) -> &'a serde_json::Value {
         find(children, "NetworkPolicy", name)
     }
 
@@ -883,3 +884,6 @@ mod tests {
         assert_eq!(rendered["metadata"]["name"], declared.name());
     }
 }
+
+#[cfg(test)]
+mod single_node_metric_agent_tests;

@@ -652,7 +652,7 @@ The operator renders two kinds of images: the Sift image from `spec.image` and t
 
 `spec.logs.agentNamespace` moves the log and metrics agent to another namespace. The agent is the Pod that reads the logs of each node. The operator then creates these objects in the agent namespace:
 
-- the agent DaemonSets `<name>-agent` and, in the `ha` topology, `<name>-agent-metrics`;
+- the agent DaemonSets `<name>-agent` and `<name>-agent-metrics`;
 - the ServiceAccount `<name>-agent`;
 - the Role and RoleBinding `<name>-agent-pods`, which grant `get` and `list` on Pods;
 - the NetworkPolicy `<name>-agent-network`.

@@ -79,8 +79,9 @@ fn place_agent_in_namespace(children: &mut Vec<Value>, name: &str, agent_ns: &st
 
 /// The single-node instance: one all-role StatefulSet with one volume, its
 /// Service, the instance service account, the network policies and, only for
-/// a `gs://` archive, the Google APIs policy. No peer or role object. The log
-/// agent DaemonSet is rendered unless `spec.logs.agent` is `disabled`.
+/// a `gs://` archive, the Google APIs policy. No peer object. The log agent
+/// DaemonSet, the metric agent DaemonSet and the agent project Role and
+/// RoleBinding are rendered unless `spec.logs.agent` is `disabled`.
 fn render_single_node(
     cx: &RenderCtx<'_>,
     instance: &InstanceSpec,
@@ -101,6 +102,8 @@ fn render_single_node(
     plan.add_stateful_set(stateful_role_plan(cx, &instance.settings, ALL_COMPONENT));
     let agent_ns = instance.agent_namespace();
     if instance.settings.logs.agent_enabled {
+        plan.add_role(agent_project_role_plan(cx, agent_ns));
+        plan.add_role_binding(agent_project_role_binding_plan(cx, agent_ns));
         plan.add_daemon_set(agent_daemon_set_plan(cx, &instance.settings, agent_ns));
     }
     for policy in single_node_network_policy_plans(
@@ -118,6 +121,7 @@ fn render_single_node(
     let mut children = plan
         .render()
         .expect("Sift typed Kubernetes workload plan must be valid");
+    super::metrics_agent::append_metrics_agent(&mut children, cx, &instance.settings);
     if let Some(ans) = agent_ns {
         place_agent_in_namespace(&mut children, &name, ans);
     }

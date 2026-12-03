@@ -1467,8 +1467,6 @@ fn single_node_renders_one_all_role_statefulset() {
         "Deployment",
         "PodDisruptionBudget",
         "CronJob",
-        "Role",
-        "RoleBinding",
         "FQDNNetworkPolicy",
         "ClusterRoleBinding",
     ] {
@@ -1477,13 +1475,22 @@ fn single_node_renders_one_all_role_statefulset() {
             "single-node must not render a {kind}"
         );
     }
+    assert_eq!(
+        object(&objects, "Role", "events-agent-project")["kind"],
+        "Role"
+    );
+    assert_eq!(
+        object(&objects, "RoleBinding", "events-agent-project")["kind"],
+        "RoleBinding"
+    );
 
     let daemon_sets: Vec<&Value> = objects
         .iter()
         .filter(|object| object["kind"] == "DaemonSet")
         .collect();
-    assert_eq!(daemon_sets.len(), 1);
+    assert_eq!(daemon_sets.len(), 2);
     object(&objects, "DaemonSet", "events-agent");
+    object(&objects, "DaemonSet", "events-agent-metrics");
 
     let services: Vec<&Value> = objects
         .iter()
@@ -1923,14 +1930,17 @@ fn single_node_agent_has_the_placement_tolerations() {
 }
 
 #[test]
-fn single_node_agent_policy_reaches_only_the_all_pod() {
+fn single_node_agent_policy_reaches_the_all_pod_and_the_scrape_targets() {
     let objects = single_node_resource("off", json!({})).render();
 
     let policy = object(&objects, "NetworkPolicy", "events-agent-network");
     let egress = policy["spec"]["egress"]
         .as_array()
         .expect("agent egress rules");
-    assert_eq!(egress.len(), 2);
+    assert_eq!(egress.len(), 3);
+    assert!(egress.iter().any(|rule| {
+        rule["to"][0]["podSelector"]["matchLabels"]["sift.axiom.dev/scrape"] == "true"
+    }));
     let all_rule = egress
         .iter()
         .find(|rule| rule["to"][0]["podSelector"]["matchLabels"]["sift.axiom.dev/role"] == "all")
@@ -2228,7 +2238,11 @@ fn image_pull_secrets_reach_every_single_node_pod_template() {
     names.sort();
     assert_eq!(
         names,
-        vec!["DaemonSet/events-agent", "StatefulSet/events-all"]
+        vec![
+            "DaemonSet/events-agent",
+            "DaemonSet/events-agent-metrics",
+            "StatefulSet/events-all"
+        ]
     );
     for (name, spec) in &specs {
         assert_eq!(

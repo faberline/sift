@@ -90,6 +90,22 @@ fn agent_self_peer(cx: &RenderCtx<'_>, agent_ns: Option<&str>) -> render::Networ
     }
 }
 
+/// The peer of the Pods that the metric agent scrapes: the Pods with the label
+/// `sift.axiom.dev/scrape: "true"`, in the instance namespace.
+fn scrape_peer(cx: &RenderCtx<'_>, agent_ns: Option<&str>) -> render::NetworkPeerPlan {
+    if agent_ns.is_some() {
+        render::NetworkPeerPlan::pods_in_namespace(
+            cx.ns(),
+            BTreeMap::from([("sift.axiom.dev/scrape".into(), "true".into())]),
+        )
+    } else {
+        render::NetworkPeerPlan::same_namespace_pods(BTreeMap::from([(
+            "sift.axiom.dev/scrape".into(),
+            "true".into(),
+        )]))
+    }
+}
+
 fn instance_peer(cx: &RenderCtx<'_>) -> render::NetworkPeerPlan {
     render::NetworkPeerPlan::same_namespace_pods(BTreeMap::from([
         ("app.kubernetes.io/name".to_string(), APP.to_string()),
@@ -168,6 +184,14 @@ pub(super) fn single_node_network_policy_plans(
             vec![all_peer],
             vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
         ));
+    agent = agent.with_egress(render::NetworkRulePlan::new(
+        vec![scrape_peer(cx, agent_ns)],
+        vec![],
+    ));
+    agent = agent.with_ingress(render::NetworkRulePlan::new(
+        vec![agent_self_peer(cx, agent_ns)],
+        vec![render::NetworkPortPlan::tcp(9318)],
+    ));
     if !kubernetes_api_cidrs.is_empty() {
         agent = agent.with_egress(kubernetes_api_egress(
             kubernetes_api_cidrs,
@@ -287,18 +311,10 @@ pub(super) fn network_policy_plans(
             vec![gateway_peer],
             vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
         ));
-    let scrape_peer = if agent_ns.is_some() {
-        render::NetworkPeerPlan::pods_in_namespace(
-            cx.ns(),
-            BTreeMap::from([("sift.axiom.dev/scrape".into(), "true".into())]),
-        )
-    } else {
-        render::NetworkPeerPlan::same_namespace_pods(BTreeMap::from([(
-            "sift.axiom.dev/scrape".into(),
-            "true".into(),
-        )]))
-    };
-    agent = agent.with_egress(render::NetworkRulePlan::new(vec![scrape_peer], vec![]));
+    agent = agent.with_egress(render::NetworkRulePlan::new(
+        vec![scrape_peer(cx, agent_ns)],
+        vec![],
+    ));
     agent = agent.with_ingress(render::NetworkRulePlan::new(
         vec![agent_self_peer(cx, agent_ns)],
         vec![render::NetworkPortPlan::tcp(9318)],
