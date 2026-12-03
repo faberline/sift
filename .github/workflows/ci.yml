@@ -196,6 +196,11 @@ jobs:
         run: python3 -B -m unittest discover -s scripts -p 'test_verify_install_doc.py' -v
       - name: install doc check
         run: python3 -B scripts/verify-install-doc.py
+      - name: single-node acceptance render check
+        run: |
+          set -euo pipefail
+          SIFT_OVERLAY_RENDER_OUT="$RUNNER_TEMP/render.json" cargo test --locked -p sift --lib renders_what_g1_needs
+          python3 -B scripts/single_node/acceptance/phases.py render-check --phases "" --render "$RUNNER_TEMP/render.json"
       - name: single-node load driver unit tests
         run: |
           python3 -B scripts/single_node/test_run_local_load.py -v

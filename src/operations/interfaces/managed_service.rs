@@ -404,6 +404,38 @@ mod tests {
         assert_eq!(patch["status"]["agentNamespace"], "");
     }
 
+    #[test]
+    fn gke_single_node_overlay_renders_what_g1_needs() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("k8s/overlays/gke-single-node/sift.yaml");
+        let text = std::fs::read_to_string(&path).expect("read the overlay sift.yaml");
+        let mut value: serde_json::Value = serde_yaml::from_str(&text).expect("parse the overlay");
+        // kustomization.yaml sets `namespace: sift-single-node` at build time.
+        value["metadata"]["namespace"] = json!("sift-single-node");
+        value["metadata"]["uid"] = json!("sift-owner-uid");
+        let sift: Sift = serde_json::from_value(value).expect("decode the overlay as a Sift");
+        let children = sift.render();
+
+        find(&children, "DaemonSet", "sift-agent");
+        find(&children, "DaemonSet", "sift-agent-metrics");
+        let agent = find(&children, "DaemonSet", "sift-agent");
+        assert_eq!(
+            agent["spec"]["template"]["metadata"]["labels"]["sift.axiom.dev/scrape"],
+            "true"
+        );
+        assert_eq!(
+            agent["spec"]["template"]["metadata"]["annotations"]["prometheus.io/scrape"],
+            "true"
+        );
+        if let Ok(out) = std::env::var("SIFT_OVERLAY_RENDER_OUT") {
+            std::fs::write(
+                &out,
+                serde_json::to_string_pretty(&children).expect("render as JSON"),
+            )
+            .expect("write the render");
+        }
+    }
+
     pub(super) fn find<'a>(
         children: &'a [serde_json::Value],
         kind: &str,

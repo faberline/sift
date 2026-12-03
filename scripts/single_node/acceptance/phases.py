@@ -10,6 +10,8 @@ import run_local_load as driver  # noqa: E402
 import cost_guard, cost_model  # noqa: E402
 
 PHASES = ('install_one_namespace', 'load_30m', 'load_24h', 'faults', 'comparison', 'retention', 'deleted_pod_logs')
+PHASE_NEEDS = {phase: [] for phase in PHASES}
+PHASE_NEEDS['install_one_namespace'] = [('DaemonSet', '{name}-agent'), ('DaemonSet', '{name}-agent-metrics')]
 FINAL_PROVISIONING = (re.compile(r'quota', re.I), re.compile(r'storageclass[^\n]*not found', re.I),
                       re.compile(r'storage class[^\n]*not found', re.I))
 GUARD = Path(__file__).resolve().parents[2] / 'production' / 'cost_guard.py'
@@ -133,6 +135,18 @@ def parse_selection(text):
             raise ValueError(f'duplicate phase {name!r}')
         seen.add(name)
     return [phase for phase in PHASES if phase in names]
+
+
+def check_render(selected, objects, name):
+    lines = []
+    for phase in selected:
+        for kind, pattern in PHASE_NEEDS[phase]:
+            needed = pattern.format(name=name)
+            found = any(isinstance(o, dict) and o.get('kind') == kind
+                        and (o.get('metadata') or {}).get('name') == needed for o in objects)
+            if not found:
+                lines.append(f'missing {kind} {needed} (phase {phase})')
+    return lines
 
 
 def acceptance_record(selected):
@@ -776,6 +790,10 @@ def main(argv=None):
     acceptance = sub.add_parser('acceptance')
     acceptance.add_argument('--phases', default='')
     acceptance.add_argument('--evidence-dir', required=True, type=Path)
+    render_check = sub.add_parser('render-check')
+    render_check.add_argument('--phases', default='')
+    render_check.add_argument('--render', required=True, type=Path)
+    render_check.add_argument('--name', default='sift')
     args = parser.parse_args(argv)
 
     if args.command == 'list':
@@ -799,6 +817,27 @@ def main(argv=None):
             print('\n'.join(selected))
             return 0
         print(write_acceptance(args.evidence_dir, selected))
+        return 0
+    if args.command == 'render-check':
+        try:
+            selected = parse_selection(args.phases)
+        except ValueError as error:
+            print(error, file=sys.stderr)
+            return 2
+        try:
+            objects = json.loads(args.render.read_text())
+        except (OSError, ValueError) as error:
+            print(f'cannot read the render: {error}', file=sys.stderr)
+            return 2
+        if not isinstance(objects, list):
+            print('the render is not a list of objects', file=sys.stderr)
+            return 2
+        lines = check_render(selected, objects, args.name)
+        for line in lines:
+            print(line, file=sys.stderr)
+        if lines:
+            return 1
+        print('render ok')
         return 0
     if args.command == 'provisioning-final':
         final = final_provisioning_messages(sys.stdin.read().splitlines())
