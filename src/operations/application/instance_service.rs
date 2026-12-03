@@ -385,17 +385,17 @@ impl InstanceService {
         out
     }
 
-    /// The six agent declarations (five on single node) in `namespace`.
+    /// The six agent declarations in `namespace`.
     fn agent_entries(
         instance: &InstanceSpec,
         namespace: &str,
         desired: bool,
     ) -> Vec<service_k8s::service::OtherNamespaceChild> {
         let name = instance.name.clone();
-        let mut objects = vec![("apps/v1", "DaemonSet", format!("{name}-agent"))];
-        if instance.settings.topology == InstanceTopology::Ha {
-            objects.push(("apps/v1", "DaemonSet", format!("{name}-agent-metrics")));
-        }
+        let mut objects = vec![
+            ("apps/v1", "DaemonSet", format!("{name}-agent")),
+            ("apps/v1", "DaemonSet", format!("{name}-agent-metrics")),
+        ];
         objects.extend([
             ("v1", "ServiceAccount", format!("{name}-agent")),
             (

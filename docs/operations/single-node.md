@@ -76,15 +76,19 @@ For `spec.topology: singleNode` the operator renders:
 - three NetworkPolicies, `<name>-network`, `<name>-all-network` and
   `<name>-agent-network`;
 - one log agent DaemonSet named `<name>-agent`, when `spec.logs.agent` is
-  `enabled` (the default).
+  `enabled` (the default);
+- one metric agent DaemonSet named `<name>-agent-metrics`, when
+  `spec.logs.agent` is `enabled` (the default);
+- one Role and one RoleBinding named `<name>-agent-project`, when
+  `spec.logs.agent` is `enabled` (the default).
 
-With `spec.logs.agent: disabled`, it renders no log agent DaemonSet and no
+With `spec.logs.agent: disabled`, it renders no log agent DaemonSet, no metric
+agent DaemonSet, no `<name>-agent-project` Role or RoleBinding and no
 `<name>-agent-network` NetworkPolicy. Only `<name>-network` and
 `<name>-all-network` remain.
 
 It renders no Deployment, no PodDisruptionBudget and no CronJob (so no backup
-job). It renders no metric agent (`<name>-agent-metrics`): the metric agent
-runs only in the HA topology. It renders no Role or RoleBinding. It renders an FQDNNetworkPolicy only when a `gs://` destination or
+job). It renders an FQDNNetworkPolicy only when a `gs://` destination or
 `alerting.allowedHosts` is set. It renders a ClusterRoleBinding only when
 `auth: kubernetes` is set.
 
