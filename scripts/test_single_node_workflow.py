@@ -109,6 +109,13 @@ class SingleNodeWorkflowTest(unittest.TestCase):
             script,
         )
 
+    def test_run_sh_prints_the_phase_reason(self):
+        script = self.read("scripts/single_node/acceptance/run.sh")
+        self.assertIn(
+            """jq -r '"phase \\(.phase): \\(.result): \\(.detail)"' "$EVIDENCE_DIR/$phase.json" >&2 || true""",
+            script,
+        )
+
     def test_setup_stops_early_only_for_a_final_provisioning_message(self):
         script = self.read("scripts/single_node/acceptance/run.sh")
         self.assertIn("provisioning-final", script)
