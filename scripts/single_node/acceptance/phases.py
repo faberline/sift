@@ -103,6 +103,13 @@ def with_gate(result):
     return {**result, **GATES[result['phase']]}
 
 
+def failure_line(result):
+    """The one line that the job log shows for a failed phase; empty for a pass."""
+    if result['result'] == 'pass':
+        return ''
+    return f"phase {result['phase']} failed: {result['detail'] or 'no detail'}"
+
+
 def write_evidence(evidence_dir, result):
     result = with_gate(result)
     directory = Path(evidence_dir)
@@ -850,6 +857,9 @@ def main(argv=None):
         result = phase_result(args.phase, start, utc_now(), 0, 0, 0, str(error))
     result.update(start=start, end=utc_now(), node_count=node_count())
     path = write_evidence(args.evidence_dir, result)
+    line = failure_line(result)
+    if line:
+        print(line, file=sys.stderr)
     print(path)
     return 0 if result['result'] == 'pass' else 1
 

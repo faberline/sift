@@ -1,6 +1,7 @@
 """Tests for the phases of the single-node acceptance. Standard library only."""
-import json, re, subprocess, sys, tempfile, time, unittest
+import contextlib, io, json, os, re, subprocess, sys, tempfile, time, unittest
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'production'))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -245,6 +246,32 @@ class PhaseTests(unittest.TestCase):
         self.assertTrue(data['does_not_prove'])
         self.assertEqual((data['namespace'], data['log_records'], data['metric_series'],
                           data['sift_query_status'], data['promql_status']), ('ns', 2, 3, 200, 200))
+
+    def test_failure_line_names_phase_and_detail(self):
+        result = phases.install_one_namespace_result('ns', 0, 0, 200, 200, ['no log record for the namespace within 180 s'])
+        line = phases.failure_line(result)
+        self.assertIn('install_one_namespace', line)
+        self.assertIn('no log record for the namespace within 180 s', line)
+
+    def test_failure_line_is_empty_for_a_pass(self):
+        result = phases.install_one_namespace_result('ns', 2, 3, 200, 200, [])
+        self.assertEqual(phases.failure_line(result), '')
+
+    def test_main_prints_the_failure_reason_to_stderr(self):
+        failed = phases.install_one_namespace_result('ns', 0, 0, 200, 200, ['no log record for the namespace within 180 s'])
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {'NAMESPACE': 'ns'}), \
+                mock.patch.object(phases, 'run_install_one_namespace', return_value=failed), \
+                mock.patch.object(phases, 'node_count', return_value=0):
+            err = io.StringIO()
+            out = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                code = phases.main(['run', 'install_one_namespace', '--cost-inputs', str(INPUTS),
+                                    '--evidence-dir', tmp])
+        self.assertEqual(code, 1)
+        self.assertIn('phase install_one_namespace failed: no log record for the namespace within 180 s',
+                      err.getvalue())
+        self.assertNotIn('failed:', out.getvalue())
 
     def test_other_phases_keep_no_gate_except_g2_and_g3(self):
         with tempfile.TemporaryDirectory() as tmp:

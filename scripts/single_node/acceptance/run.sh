@@ -77,6 +77,7 @@ for phase in $selected; do
   limit="$(python3 -B "$here/phases.py" timeout "$phase" --cost-inputs "$inputs")"
   if ! timeout "$limit" python3 -B "$here/phases.py" run "$phase" --cost-inputs "$inputs" --evidence-dir "$EVIDENCE_DIR"; then
     [[ -f "$EVIDENCE_DIR/$phase.json" ]] || python3 -B "$here/phases.py" fail "$phase" --evidence-dir "$EVIDENCE_DIR" --reason "no result: timeout of $limit s or a crash"
+    jq -r '"phase \(.phase): \(.result): \(.detail)"' "$EVIDENCE_DIR/$phase.json" >&2 || true
     failed="$phase"
   fi
 done
