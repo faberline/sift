@@ -8,8 +8,6 @@ spec:
     - ghcr-pull
   topology: singleNode
   auth: "off"
-  logs:
-    agent: disabled
   placement:
     nodeSelector:
       faberline.dev/pool: sift-server
@@ -21,3 +19,6 @@ spec:
   storage:
     storageClass: dynamic-rwo
     storeSize: 242Gi
+  gcpProjectId: sift-acceptance
+  gkeClusterName: faberline-test
+  gkeLocation: asia-east1-a
