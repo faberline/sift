@@ -53,3 +53,36 @@ async fn scraped_and_otlp_histograms_keep_counts_windows_and_p95_p99() {
         assert_eq!(responses[0], responses[1], "quantile {quantile}");
     }
 }
+
+#[tokio::test]
+async fn scraped_series_are_found_by_the_namespace_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = Arc::new(ServiceState::open(dir.path()).unwrap());
+    let now = chrono::Utc::now().timestamp_nanos_opt().unwrap();
+    let pod: k8s_openapi::api::core::v1::Pod = serde_json::from_value(json!({"metadata":{"name":"agent","uid":"u1","namespace":"sift-single-node"},"spec":{"nodeName":"n1","containers":[{"name":"c"}]}})).unwrap();
+    let resource = crate::collector::infrastructure::metric_scraper::pod_resource(
+        &pod,
+        "n1",
+        "sift-single-node",
+        None,
+    );
+    let text = "# TYPE sift_collector_pending_records gauge\nsift_collector_pending_records 1\n";
+    let samples = crate::collector::domain::prometheus_text::parse_text(text).unwrap();
+    let body =
+        crate::collector::infrastructure::metric_scraper::encode(&samples, &resource, now).unwrap();
+    ingest(state.clone(), "sift", body).await;
+    for (environment, expected) in [("sift-single-node", 1), ("other", 0)] {
+        let request = serde_json::from_value(
+            json!({"version":2,"project":"sift","environment":environment,
+            "time_range":{"end":crate::query::nanos_rfc3339(now).unwrap()},
+            "signal":{"kind":"metrics","expression":"sift_collector_pending_records"}}),
+        )
+        .unwrap();
+        let response = state.execute_query_v2(None, &request).unwrap();
+        assert_eq!(
+            response.response.data["result"].as_array().unwrap().len(),
+            expected,
+            "environment {environment}"
+        );
+    }
+}
