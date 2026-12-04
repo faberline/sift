@@ -543,6 +543,12 @@ Variables are read at run time unless the row says otherwise. A name in backtick
 | `SIFT_BUILT_AT` | build time (`sift` tool info) | build time | Time of the build. Set at build time, not at run time. |
 | `SIFT_VERSION` | release manifest bundle | none | Release version written into the release manifest bundle. Not read at run time. |
 
+### Test only
+
+| Variable | Used by | Default | Meaning |
+|---|---|---|---|
+| `SIFT_OVERLAY_RENDER_OUT` | test `gke_single_node_overlay_renders_what_g1_needs` only | - | When set, the test writes the operator render of `k8s/overlays/gke-single-node/sift.yaml` as JSON to this path. The product binary does not read it. |
+
 ## Custom resource (Sift, sift.axiom.dev/v1alpha1)
 
 The `Sift` resource has a `spec` (desired state) and a `status` (observed state, written by the operator). The rows below follow the CRD in `k8s/crd/sift.yaml`. A `Required` value of `yes` means the field must be set.
