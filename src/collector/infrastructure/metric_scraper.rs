@@ -97,34 +97,8 @@ pub async fn run(config: ScrapeConfig) -> Result<()> {
                     continue;
                 }
             };
-            let mut resource = BTreeMap::from([
-                (
-                    "service.name".into(),
-                    pod.metadata
-                        .labels
-                        .as_ref()
-                        .and_then(|l| l.get("app.kubernetes.io/name"))
-                        .cloned()
-                        .unwrap_or_else(|| pod.metadata.name.clone().unwrap_or_default()),
-                ),
-                (
-                    "k8s.pod.uid".into(),
-                    pod.metadata.uid.clone().unwrap_or_default(),
-                ),
-                (
-                    "k8s.pod.name".into(),
-                    pod.metadata.name.clone().unwrap_or_default(),
-                ),
-                (
-                    "k8s.namespace.name".into(),
-                    pod.metadata.namespace.clone().unwrap_or_default(),
-                ),
-                ("k8s.node.name".into(), config.node.clone()),
-                ("sift.environment".into(), config.environment.clone()),
-            ]);
-            if let Some(container) = port.and_then(|p| container_for_port(&pod, p)) {
-                resource.insert("k8s.container.name".into(), container);
-            }
+            let container = port.and_then(|p| container_for_port(&pod, p));
+            let resource = pod_resource(&pod, &config.node, &config.environment, container);
             let now = chrono::Utc::now()
                 .timestamp_nanos_opt()
                 .context("scrape clock outside supported range")?;
@@ -153,6 +127,45 @@ pub async fn run(config: ScrapeConfig) -> Result<()> {
             return Ok(());
         }
     }
+}
+pub(crate) fn pod_resource(
+    pod: &Pod,
+    node: &str,
+    environment: &str,
+    container: Option<String>,
+) -> BTreeMap<String, String> {
+    let mut resource = BTreeMap::from([
+        (
+            "service.name".into(),
+            pod.metadata
+                .labels
+                .as_ref()
+                .and_then(|l| l.get("app.kubernetes.io/name"))
+                .cloned()
+                .unwrap_or_else(|| pod.metadata.name.clone().unwrap_or_default()),
+        ),
+        (
+            "k8s.pod.uid".into(),
+            pod.metadata.uid.clone().unwrap_or_default(),
+        ),
+        (
+            "k8s.pod.name".into(),
+            pod.metadata.name.clone().unwrap_or_default(),
+        ),
+        (
+            "k8s.namespace.name".into(),
+            pod.metadata.namespace.clone().unwrap_or_default(),
+        ),
+        ("k8s.node.name".into(), node.to_string()),
+        (
+            "deployment.environment.name".into(),
+            environment.to_string(),
+        ),
+    ]);
+    if let Some(container) = container {
+        resource.insert("k8s.container.name".into(), container);
+    }
+    resource
 }
 fn container_for_port(pod: &Pod, port: u16) -> Option<String> {
     pod.spec
@@ -375,5 +388,40 @@ mod tests {
         assert!(container_for_port(&two, 7000).is_none());
         let no_ports = pod(base_pod());
         assert!(container_for_port(&no_ports, 8080).is_none());
+    }
+
+    #[test]
+    fn pod_resource_uses_the_environment_key_that_ingest_reads() {
+        let p = pod(base_pod());
+        let resource = pod_resource(&p, "n1", "sift-single-node", None);
+        assert_eq!(
+            resource
+                .get("deployment.environment.name")
+                .map(String::as_str),
+            Some("sift-single-node")
+        );
+        assert!(!resource.contains_key("sift.environment"));
+        assert_eq!(
+            resource.get("k8s.namespace.name").map(String::as_str),
+            Some("a")
+        );
+        assert_eq!(resource.get("k8s.pod.name").map(String::as_str), Some("p"));
+        assert_eq!(
+            resource.get("k8s.node.name").map(String::as_str),
+            Some("n1")
+        );
+        assert_eq!(resource.get("service.name").map(String::as_str), Some("p"));
+    }
+
+    #[test]
+    fn pod_resource_adds_the_container_name_when_known() {
+        let p = pod(base_pod());
+        let with = pod_resource(&p, "n1", "e", Some("c".to_string()));
+        assert_eq!(
+            with.get("k8s.container.name").map(String::as_str),
+            Some("c")
+        );
+        let without = pod_resource(&p, "n1", "e", None);
+        assert!(!without.contains_key("k8s.container.name"));
     }
 }
