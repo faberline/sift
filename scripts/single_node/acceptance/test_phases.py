@@ -11,6 +11,7 @@ import phases  # noqa: E402
 
 INPUTS = Path(__file__).resolve().parents[2] / 'production' / 'cost-inputs.single-node.json'
 WORKFLOW = Path(__file__).resolve().parents[3] / '.github' / 'workflows' / 'sift-single-node-acceptance.yml'
+CI = Path(__file__).resolve().parents[3] / '.github' / 'workflows' / 'ci.yml'
 COST_PAGE = Path(__file__).resolve().parents[3] / 'docs' / 'operations' / 'single-node-acceptance-cost.md'
 TIMESTAMP = re.compile(r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$')
 SUMMARY = {'pods': [{'podRef': {'name': 'sift-all-0', 'namespace': 'ns'},
@@ -710,6 +711,74 @@ class SelectionTests(unittest.TestCase):
         self.assertIn('PHASES: ${{ inputs.phases }}', text)
         self.assertIn('phases.py hours --phases "$PHASES"', text)
         self.assertIn('--hours-left "$hours_left"', text)
+
+
+class RenderCheckTests(unittest.TestCase):
+    def run_render_check(self, objects, phases_text, name=None):
+        with tempfile.TemporaryDirectory() as tmp:
+            render = Path(tmp) / 'render.json'
+            render.write_text(json.dumps(objects) if not isinstance(objects, str) else objects)
+            args = ['render-check', '--phases', phases_text, '--render', str(render)]
+            if name is not None:
+                args += ['--name', name]
+            err = io.StringIO()
+            out = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                code = phases.main(args)
+        return code, err.getvalue(), out.getvalue()
+
+    @staticmethod
+    def daemon_set(name):
+        return {'kind': 'DaemonSet', 'metadata': {'name': name}}
+
+    def test_render_check_fails_when_the_log_agent_is_missing(self):
+        code, err, _ = self.run_render_check(
+            [{'kind': 'StatefulSet', 'metadata': {'name': 'sift-all'}}], 'install_one_namespace')
+        self.assertEqual(code, 1)
+        self.assertIn('missing DaemonSet sift-agent (phase install_one_namespace)', err)
+
+    def test_render_check_passes_with_both_agents(self):
+        objects = [self.daemon_set('sift-agent'), self.daemon_set('sift-agent-metrics')]
+        code, err, out = self.run_render_check(objects, 'install_one_namespace')
+        self.assertEqual(code, 0)
+        self.assertEqual(err, '')
+        self.assertIn('render ok', out)
+
+    def test_render_check_names_only_the_missing_metric_agent(self):
+        code, err, _ = self.run_render_check([self.daemon_set('sift-agent')], 'install_one_namespace')
+        self.assertEqual(code, 1)
+        self.assertIn('missing DaemonSet sift-agent-metrics (phase install_one_namespace)', err)
+        self.assertNotIn('missing DaemonSet sift-agent (phase', err)
+
+    def test_render_check_ignores_phases_without_needs(self):
+        code, err, _ = self.run_render_check([], 'retention')
+        self.assertEqual(code, 0)
+        self.assertEqual(err, '')
+
+    def test_render_check_uses_the_name_option(self):
+        objects = [self.daemon_set('events-agent'), self.daemon_set('events-agent-metrics')]
+        code, err, _ = self.run_render_check(objects, 'install_one_namespace', name='events')
+        self.assertEqual(code, 0)
+        self.assertEqual(err, '')
+
+    def test_render_check_exits_2_for_a_bad_input(self):
+        code, _, _ = self.run_render_check([], 'nope')
+        self.assertEqual(code, 2)
+        code, _, _ = self.run_render_check('{}', 'install_one_namespace')
+        self.assertEqual(code, 2)
+        with tempfile.TemporaryDirectory() as tmp:
+            err = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                code = phases.main(['render-check', '--phases', 'install_one_namespace',
+                                    '--render', str(Path(tmp) / 'missing.json')])
+        self.assertEqual(code, 2)
+
+    def test_ci_and_the_guard_job_run_the_render_check(self):
+        for path in (CI, WORKFLOW):
+            text = path.read_text()
+            self.assertIn('phases.py render-check', text, path.name)
+            self.assertIn('SIFT_OVERLAY_RENDER_OUT', text, path.name)
+            self.assertIn('renders_what_g1_needs', text, path.name)
 
 
 if __name__ == '__main__':
