@@ -71,6 +71,7 @@ pub async fn run(config: ScrapeConfig) -> Result<()> {
     loop {
         ticks.tick().await;
         let mut items: Vec<Pod> = Vec::new();
+        let mut failed = 0usize;
         for api in &apis {
             match api
                 .list(&ListParams::default().fields(&format!("spec.nodeName={}", config.node)))
@@ -81,53 +82,106 @@ pub async fn run(config: ScrapeConfig) -> Result<()> {
                     if config.once {
                         return Err(error.into());
                     }
+                    failed += 1;
                     tracing::warn!(%error, "metric target discovery failed");
                 }
             }
         }
-        for pod in items {
-            let Some(url) = scrape_target(&pod, &config.node) else {
-                continue;
-            };
-            let port = url.port_or_known_default();
-            let samples = match fetch(&client, url).await {
-                Ok(samples) => samples,
-                Err(error) => {
+        let (mut targets, mut delivered_samples) = (0usize, 0usize);
+        for pod in &items {
+            match scrape_pod(&client, &ingest, &config, projected.as_ref(), pod).await? {
+                PodOutcome::Skipped => {}
+                PodOutcome::FetchFailed(error) => {
+                    targets += 1;
+                    failed += 1;
                     tracing::warn!(pod=pod.metadata.name.as_deref(),%error,"metric scrape failed");
-                    continue;
                 }
-            };
-            let container = port.and_then(|p| container_for_port(&pod, p));
-            let resource = pod_resource(&pod, &config.node, &config.environment, container);
-            let now = chrono::Utc::now()
-                .timestamp_nanos_opt()
-                .context("scrape clock outside supported range")?;
-            let mut queue = super::metric_queue::MetricQueue {
-                project: config.project.clone(),
-                environment: config.environment.clone(),
-                node: config.node.clone(),
-                next: 0,
-                batches: samples
-                    .chunks(1000)
-                    .map(|batch| encode(batch, &resource, now))
-                    .collect::<Result<Vec<_>>>()?,
-            };
-            queue.save(&pending)?;
-            drain(
-                &mut queue,
-                &pending,
-                &client,
-                &ingest,
-                &config,
-                projected.as_ref(),
-            )
-            .await?;
+                PodOutcome::Delivered { samples, batches } => {
+                    targets += 1;
+                    delivered_samples += samples;
+                    tracing::info!(
+                        pod = pod.metadata.name.as_deref(),
+                        samples,
+                        batches,
+                        "metric series pushed"
+                    );
+                }
+            }
         }
+        tracing::info!(
+            "{}",
+            cycle_summary(
+                &config.node,
+                items.len(),
+                targets,
+                delivered_samples,
+                failed
+            )
+        );
         if config.once {
             return Ok(());
         }
     }
 }
+#[derive(Debug, PartialEq)]
+pub(crate) enum PodOutcome {
+    Skipped,
+    FetchFailed(String),
+    Delivered { samples: usize, batches: usize },
+}
+
+pub(crate) async fn scrape_pod(
+    client: &reqwest::Client,
+    ingest: &url::Url,
+    config: &ScrapeConfig,
+    projected: Option<&service_auth::k8s::ProjectedTokenFile>,
+    pod: &Pod,
+) -> Result<PodOutcome> {
+    let Some(url) = scrape_target(pod, &config.node) else {
+        return Ok(PodOutcome::Skipped);
+    };
+    let port = url.port_or_known_default();
+    let samples = match fetch(client, url).await {
+        Ok(samples) => samples,
+        Err(error) => return Ok(PodOutcome::FetchFailed(error.to_string())),
+    };
+    let container = port.and_then(|p| container_for_port(pod, p));
+    let resource = pod_resource(pod, &config.node, &config.environment, container);
+    let now = chrono::Utc::now()
+        .timestamp_nanos_opt()
+        .context("scrape clock outside supported range")?;
+    let mut queue = super::metric_queue::MetricQueue {
+        project: config.project.clone(),
+        environment: config.environment.clone(),
+        node: config.node.clone(),
+        next: 0,
+        batches: samples
+            .chunks(1000)
+            .map(|batch| encode(batch, &resource, now))
+            .collect::<Result<Vec<_>>>()?,
+    };
+    let outcome = PodOutcome::Delivered {
+        samples: samples.len(),
+        batches: queue.batches.len(),
+    };
+    let pending = config.state.join("pending-metrics.json");
+    queue.save(&pending)?;
+    drain(&mut queue, &pending, client, ingest, config, projected).await?;
+    Ok(outcome)
+}
+
+pub(crate) fn cycle_summary(
+    node: &str,
+    pods_listed: usize,
+    targets: usize,
+    delivered_samples: usize,
+    failed: usize,
+) -> String {
+    format!(
+        "metric scrape cycle: node={node} pods_listed={pods_listed} targets={targets} samples_pushed={delivered_samples} failed={failed}"
+    )
+}
+
 pub(crate) fn pod_resource(
     pod: &Pod,
     node: &str,
@@ -423,5 +477,13 @@ mod tests {
         );
         let without = pod_resource(&p, "n1", "e", None);
         assert!(!without.contains_key("k8s.container.name"));
+    }
+
+    #[test]
+    fn cycle_summary_names_every_count() {
+        assert_eq!(
+            cycle_summary("n1", 3, 2, 17, 1),
+            "metric scrape cycle: node=n1 pods_listed=3 targets=2 samples_pushed=17 failed=1"
+        );
     }
 }
