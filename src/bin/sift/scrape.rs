@@ -27,9 +27,9 @@ pub(super) struct ScrapeArgs {
     interval_seconds: u64,
     #[arg(long)]
     once: bool,
-    #[arg(long, env = "SIFT_LOG_LEVEL", default_value = "info")]
+    #[arg(long, env = "SIFT_LOG_LEVEL", default_value = "info", hide = true)]
     log_level: String,
-    #[arg(long, env = "SIFT_LOG_FORMAT", value_enum, default_value_t = LogFormat::Json)]
+    #[arg(long, env = "SIFT_LOG_FORMAT", value_enum, default_value_t = LogFormat::Json, hide = true)]
     log_format: LogFormat,
 }
 pub(super) async fn scrape(args: ScrapeArgs) -> Result<()> {
@@ -89,5 +89,26 @@ mod tests {
         assert_eq!(parsed.args.namespaces, ["a", "b", "c"]);
         let parsed = Wrapper::try_parse_from(["x", "--project", "p", "--node", "n"]).unwrap();
         assert!(parsed.args.namespaces.is_empty());
+    }
+
+    #[test]
+    fn log_options_are_hidden_but_read_from_flags() {
+        let parsed = Wrapper::try_parse_from([
+            "x",
+            "--project",
+            "p",
+            "--node",
+            "n",
+            "--log-level",
+            "debug",
+            "--log-format",
+            "pretty",
+        ])
+        .unwrap();
+        assert_eq!(parsed.args.log_level, "debug");
+        assert!(matches!(
+            parsed.args.log_format,
+            crate::serve_args::LogFormat::Pretty
+        ));
     }
 }
