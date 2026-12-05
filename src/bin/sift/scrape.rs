@@ -2,6 +2,8 @@
 use anyhow::Result;
 use clap::Args;
 use std::{path::PathBuf, time::Duration};
+
+use crate::serve_args::LogFormat;
 #[derive(Args)]
 pub(super) struct ScrapeArgs {
     #[arg(long, env = "SIFT_URL", default_value = "http://127.0.0.1:7380")]
@@ -25,8 +27,26 @@ pub(super) struct ScrapeArgs {
     interval_seconds: u64,
     #[arg(long)]
     once: bool,
+    #[arg(long, env = "SIFT_LOG_LEVEL", default_value = "info", hide = true)]
+    log_level: String,
+    #[arg(long, env = "SIFT_LOG_FORMAT", value_enum, default_value_t = LogFormat::Json, hide = true)]
+    log_format: LogFormat,
 }
 pub(super) async fn scrape(args: ScrapeArgs) -> Result<()> {
+    let format = match args.log_format {
+        LogFormat::Pretty => service_http::LogFormat::Pretty,
+        LogFormat::Json => service_http::LogFormat::Json,
+    };
+    let config = service_http::HttpConfig::new(
+        "127.0.0.1".to_string(),
+        0,
+        args.log_level.clone(),
+        format,
+        20,
+        1_048_576,
+        None,
+    );
+    service_http::init_tracing(&config)?;
     sift::collector::run_metric_scraper(sift::collector::ScrapeConfig {
         endpoint: args.endpoint,
         project: args.project,
@@ -69,5 +89,26 @@ mod tests {
         assert_eq!(parsed.args.namespaces, ["a", "b", "c"]);
         let parsed = Wrapper::try_parse_from(["x", "--project", "p", "--node", "n"]).unwrap();
         assert!(parsed.args.namespaces.is_empty());
+    }
+
+    #[test]
+    fn log_options_are_hidden_but_read_from_flags() {
+        let parsed = Wrapper::try_parse_from([
+            "x",
+            "--project",
+            "p",
+            "--node",
+            "n",
+            "--log-level",
+            "debug",
+            "--log-format",
+            "pretty",
+        ])
+        .unwrap();
+        assert_eq!(parsed.args.log_level, "debug");
+        assert!(matches!(
+            parsed.args.log_format,
+            crate::serve_args::LogFormat::Pretty
+        ));
     }
 }
