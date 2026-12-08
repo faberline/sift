@@ -274,6 +274,61 @@ class PhaseTests(unittest.TestCase):
                       err.getvalue())
         self.assertNotIn('failed:', out.getvalue())
 
+    def test_network_diagnostics_reads_the_policies_and_the_kubernetes_endpoints(self):
+        calls = []
+
+        def fake(command, **kwargs):
+            calls.append(command)
+            if 'networkpolicy' in command:
+                return subprocess.CompletedProcess(command, 0, stdout='kind: NetworkPolicy', stderr='')
+            return subprocess.CompletedProcess(command, 0, stdout='kind: Endpoints', stderr='')
+
+        text = phases.network_diagnostics('ns', run=fake)
+        self.assertEqual(calls, [['kubectl', '-n', 'ns', 'get', 'networkpolicy', '-o', 'yaml'],
+                                 ['kubectl', '-n', 'default', 'get', 'endpoints', 'kubernetes', '-o', 'yaml']])
+        self.assertIn('kind: NetworkPolicy', text)
+        self.assertIn('kind: Endpoints', text)
+
+    def test_network_diagnostics_notes_a_failed_kubectl_and_does_not_raise(self):
+        def fake(command, **kwargs):
+            if 'networkpolicy' in command:
+                raise OSError('no kubectl')
+            return subprocess.CompletedProcess(command, 1, stdout='', stderr='forbidden')
+
+        text = phases.network_diagnostics('ns', run=fake)
+        self.assertIn('kubectl failed: no kubectl', text)
+        self.assertIn('kubectl failed (exit 1): forbidden', text)
+
+    def test_main_prints_the_network_diagnostics_on_a_failed_phase(self):
+        failed = phases.install_one_namespace_result('ns', 0, 0, 200, 200, ['no log record for the namespace within 180 s'])
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {'NAMESPACE': 'ns'}), \
+                mock.patch.object(phases, 'run_install_one_namespace', return_value=failed), \
+                mock.patch.object(phases, 'node_count', return_value=0), \
+                mock.patch.object(phases, 'network_diagnostics', return_value='DIAG-TEXT') as diag:
+            err = io.StringIO()
+            out = io.StringIO()
+            with contextlib.redirect_stderr(err), contextlib.redirect_stdout(out):
+                code = phases.main(['run', 'install_one_namespace', '--cost-inputs', str(INPUTS),
+                                    '--evidence-dir', tmp])
+        self.assertEqual(code, 1)
+        self.assertIn('DIAG-TEXT', err.getvalue())
+        self.assertNotIn('DIAG-TEXT', out.getvalue())
+        diag.assert_called_once_with('ns')
+
+    def test_main_prints_no_network_diagnostics_on_a_passed_phase(self):
+        passed = phases.install_one_namespace_result('ns', 2, 3, 200, 200, [])
+        with tempfile.TemporaryDirectory() as tmp, \
+                mock.patch.dict(os.environ, {'NAMESPACE': 'ns'}), \
+                mock.patch.object(phases, 'run_install_one_namespace', return_value=passed), \
+                mock.patch.object(phases, 'node_count', return_value=0), \
+                mock.patch.object(phases, 'network_diagnostics', return_value='DIAG-TEXT') as diag:
+            with contextlib.redirect_stderr(io.StringIO()), contextlib.redirect_stdout(io.StringIO()):
+                code = phases.main(['run', 'install_one_namespace', '--cost-inputs', str(INPUTS),
+                                    '--evidence-dir', tmp])
+        self.assertEqual(code, 0)
+        diag.assert_not_called()
+
     def test_other_phases_keep_no_gate_except_g2_and_g3(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = phases.write_evidence(Path(tmp), phases.phase_result('faults', 'a', 'b', 5, 5, 1))
