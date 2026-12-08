@@ -41,6 +41,7 @@ DELETED_POD_WAIT_SECONDS = 120
 INSTALL_WAIT_SECONDS = 180
 INSTALL_POLL_SECONDS = 10
 INSTALL_QUERY = 'sift_collector_pending_records'
+DIAGNOSTIC_TIMEOUT_SECONDS = 60
 GATES = {'retention': {
     'gate': 'G2',
     'proves': 'retentionDays 1 reaches the Pod (--retention-days 1); a batch older than 1 day is rejected at ingest and is not queryable; a batch inside 1 day is accepted and queryable',
@@ -110,6 +111,23 @@ def failure_line(result):
     if result['result'] == 'pass':
         return ''
     return f"phase {result['phase']} failed: {result['detail'] or 'no detail'}"
+
+
+def network_diagnostics(namespace, run=subprocess.run):
+    """The NetworkPolicy objects of the namespace and the Endpoints kubernetes, as text; never raises."""
+    commands = [
+        ('NetworkPolicy objects', ['kubectl', '-n', namespace, 'get', 'networkpolicy', '-o', 'yaml']),
+        ('Endpoints kubernetes', ['kubectl', '-n', 'default', 'get', 'endpoints', 'kubernetes', '-o', 'yaml']),
+    ]
+    parts = []
+    for title, command in commands:
+        try:
+            done = run(command, capture_output=True, text=True, timeout=DIAGNOSTIC_TIMEOUT_SECONDS)
+            body = done.stdout if done.returncode == 0 else f'kubectl failed (exit {done.returncode}): {done.stderr.strip()}'
+        except Exception as error:  # a failed read must not hide the phase failure
+            body = f'kubectl failed: {error}'
+        parts.append(f'--- {title} ---\n{body.rstrip()}')
+    return '\n'.join(parts)
 
 
 def write_evidence(evidence_dir, result):
@@ -899,6 +917,7 @@ def main(argv=None):
     line = failure_line(result)
     if line:
         print(line, file=sys.stderr)
+        print(network_diagnostics(namespace), file=sys.stderr)
     print(path)
     return 0 if result['result'] == 'pass' else 1
 
