@@ -661,7 +661,7 @@ The operator renders two kinds of images: the Sift image from `spec.image` and t
 - the agent DaemonSets `<name>-agent` and `<name>-agent-metrics`;
 - the ServiceAccount `<name>-agent`;
 - the Role and RoleBinding `<name>-agent-pods`, which grant `get` and `list` on Pods;
-- the NetworkPolicy `<name>-agent-network`.
+- the NetworkPolicy `<name>-agent-network`, which selects the log agent Pod and the metric agent Pod.
 
 The default is empty. An empty value renders the same objects as before, in the instance namespace. The field has no effect when it equals the instance namespace, or when `spec.logs.agent` is `disabled`.
 

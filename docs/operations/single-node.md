@@ -74,7 +74,8 @@ For `spec.topology: singleNode` the operator renders:
   `spec.storage.storageClass` is set; the container args are
   `serve --role all --data-dir /var/lib/sift`;
 - three NetworkPolicies, `<name>-network`, `<name>-all-network` and
-  `<name>-agent-network`;
+  `<name>-agent-network`; the agent policy selects the log agent Pod and the
+  metric agent Pod;
 - one log agent DaemonSet named `<name>-agent`, when `spec.logs.agent` is
   `enabled` (the default);
 - one metric agent DaemonSet named `<name>-agent-metrics`, when
@@ -86,6 +87,8 @@ With `spec.logs.agent: disabled`, it renders no log agent DaemonSet, no metric
 agent DaemonSet, no `<name>-agent-project` Role or RoleBinding and no
 `<name>-agent-network` NetworkPolicy. Only `<name>-network` and
 `<name>-all-network` remain.
+
+`<name>-agent-network` selects the log agent Pod and the metric agent Pod.
 
 It renders no Deployment, no PodDisruptionBudget and no CronJob (so no backup
 job). It renders an FQDNNetworkPolicy only when a `gs://` destination or

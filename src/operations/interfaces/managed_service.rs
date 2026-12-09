@@ -721,7 +721,7 @@ mod tests {
     }
 
     /// The agent pod labels that the gateway and all policies must accept.
-    fn agent_pod_labels() -> serde_json::Value {
+    pub(super) fn agent_pod_labels() -> serde_json::Value {
         json!({
             "app.kubernetes.io/name": "sift",
             "app.kubernetes.io/instance": "events",
@@ -915,7 +915,29 @@ mod tests {
         assert_eq!(rendered["metadata"]["namespace"], declared.namespace());
         assert_eq!(rendered["metadata"]["name"], declared.name());
     }
+
+    /// True when every label that the policy selects is on the Pod.
+    pub(super) fn selects(policy: &serde_json::Value, pod_labels: &serde_json::Value) -> bool {
+        policy["spec"]["podSelector"]["matchLabels"]
+            .as_object()
+            .is_some_and(|wanted| {
+                wanted
+                    .iter()
+                    .all(|(key, value)| pod_labels.get(key) == Some(value))
+            })
+    }
+
+    /// The Pod template labels of the DaemonSet `name` in the rendered children.
+    pub(super) fn daemon_pod_labels<'a>(
+        children: &'a [serde_json::Value],
+        name: &str,
+    ) -> &'a serde_json::Value {
+        &find(children, "DaemonSet", name)["spec"]["template"]["metadata"]["labels"]
+    }
 }
+
+#[cfg(test)]
+mod agent_network_policy_tests;
 
 #[cfg(test)]
 mod single_node_metric_agent_tests;

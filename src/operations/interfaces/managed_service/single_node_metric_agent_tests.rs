@@ -1,4 +1,4 @@
-use super::tests::{agent_sift, find, network_policy};
+use super::tests::{agent_sift, daemon_pod_labels, find, network_policy, selects};
 use crate::operations::interfaces::crd::sift_spec::Sift;
 use serde_json::json;
 use service_k8s::ManagedService;
@@ -49,6 +49,21 @@ fn single_node_renders_the_metric_agent() {
     assert_eq!(
         log_agent["spec"]["template"]["metadata"]["labels"]["sift.axiom.dev/scrape"],
         "true"
+    );
+}
+
+#[test]
+fn single_node_agent_network_policy_selects_the_metric_agent_pod() {
+    let children = agent_sift(json!({}), "singleNode").render();
+    let metric = daemon_pod_labels(&children, "events-agent-metrics");
+
+    assert!(
+        selects(network_policy(&children, "events-agent-network"), metric),
+        "the agent policy must select the metric agent Pod"
+    );
+    assert!(
+        !selects(network_policy(&children, "events-all-network"), metric),
+        "the all policy must not select the metric agent Pod"
     );
 }
 
