@@ -125,6 +125,13 @@ fn role_network_policy(cx: &RenderCtx<'_>, role: &str) -> render::NetworkPolicyP
     .with_egress(dns_egress())
 }
 
+/// The agent policy selects the log agent Pod and the metric agent Pod. Both
+/// share the label `sift.axiom.dev/role: agent` and differ in
+/// `app.kubernetes.io/component`, so the selector leaves that label out.
+fn agent_network_policy(cx: &RenderCtx<'_>) -> render::NetworkPolicyPlan {
+    role_network_policy(cx, AGENT_COMPONENT).instance_wide()
+}
+
 fn default_deny_policy(cx: &RenderCtx<'_>) -> render::NetworkPolicyPlan {
     render::NetworkPolicyPlan::new(format!("{}-network", cx.name()), "network", BTreeMap::new())
         .instance_wide()
@@ -179,11 +186,10 @@ pub(super) fn single_node_network_policy_plans(
     } else {
         role_peer(cx, ALL_COMPONENT)
     };
-    let mut agent =
-        role_network_policy(cx, AGENT_COMPONENT).with_egress(render::NetworkRulePlan::new(
-            vec![all_peer],
-            vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
-        ));
+    let mut agent = agent_network_policy(cx).with_egress(render::NetworkRulePlan::new(
+        vec![all_peer],
+        vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
+    ));
     agent = agent.with_egress(render::NetworkRulePlan::new(
         vec![scrape_peer(cx, agent_ns)],
         vec![],
@@ -306,11 +312,10 @@ pub(super) fn network_policy_plans(
     } else {
         role_peer(cx, GATEWAY_COMPONENT)
     };
-    let mut agent =
-        role_network_policy(cx, AGENT_COMPONENT).with_egress(render::NetworkRulePlan::new(
-            vec![gateway_peer],
-            vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
-        ));
+    let mut agent = agent_network_policy(cx).with_egress(render::NetworkRulePlan::new(
+        vec![gateway_peer],
+        vec![render::NetworkPortPlan::tcp(HTTP_PORT)],
+    ));
     agent = agent.with_egress(render::NetworkRulePlan::new(
         vec![scrape_peer(cx, agent_ns)],
         vec![],

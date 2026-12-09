@@ -87,6 +87,8 @@ agent DaemonSet, no `<name>-agent-project` Role or RoleBinding and no
 `<name>-agent-network` NetworkPolicy. Only `<name>-network` and
 `<name>-all-network` remain.
 
+`<name>-agent-network` selects the log agent Pod and the metric agent Pod.
+
 It renders no Deployment, no PodDisruptionBudget and no CronJob (so no backup
 job). It renders an FQDNNetworkPolicy only when a `gs://` destination or
 `alerting.allowedHosts` is set. It renders a ClusterRoleBinding only when
